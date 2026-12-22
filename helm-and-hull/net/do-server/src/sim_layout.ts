@@ -4,8 +4,8 @@
 import type { MatchRoomSim, RoomSimLayout } from "../../backfill";
 
 export const HELM_AND_HULL_SIM_LAYOUT: RoomSimLayout = Object.freeze({
-  layoutHash: "5a6175c634d93f22",
-  buildHash: "bedf36c9f8471ea9",
+  layoutHash: "8aa943e61ef87170",
+  buildHash: "2638297523a4717d",
   totalBytes: 542768,
   minPages: 10,
   episodeDoneOffset: 323100,
