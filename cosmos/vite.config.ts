@@ -4,6 +4,7 @@ import { defineConfig } from "vite";
 import { shrinkProgram } from "./scripts/shrink-program.mjs";
 
 export default defineConfig({
+  base: "./",
   plugins: [solid(), hull({ check: true }), shrinkProgram()],
   build: {
     outDir: "dist/public",

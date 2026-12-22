@@ -1,8 +1,9 @@
 // Simulation determinism, rollback, reset-leak, combat physics, mesh codec, and slab codec tests.
 
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { resolveHullBin } from "@hull-lang/vite";
 import { restoreSlab, snapshotSlab, writeRawElement, type RichHullLayout } from "@hull-lang/engine/core/host/slab_codec";
 import { diffSlabs } from "@hull-lang/engine/core/host/slab_diff";
 import { findMeshDescriptor, parseMegaBufManifest, validateMegaBuf } from "@hull-lang/engine/core/mesh/codec";
@@ -11,12 +12,13 @@ import * as gameMod from "../../dist/helm-and-hull/program.js";
 import type { HullProgram } from "../../dist/helm-and-hull/program.d.ts";
 
 const ROOT = resolve(import.meta.dir, "../..");
-const HULL_BIN = process.env.HULL_BIN ?? resolve(ROOT, "../../hull/zig-out/bin/hull");
+const SIBLING_HULL = resolve(ROOT, "../../hull/zig-out/bin/hull");
+const HULL_BIN =
+  process.env.HULL_BIN ?? (existsSync(SIBLING_HULL) ? SIBLING_HULL : resolveHullBin(ROOT));
 function makeHullEnv(): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) if (v !== undefined) out[k] = v;
   out["HULL_BIN"] = HULL_BIN;
-  out["HULL_NO_DOWNLOAD"] = "1";
   return out;
 }
 const HULL_ENV = makeHullEnv();

@@ -1,12 +1,15 @@
 node_modules/
 dist/
+_site/
 .hull/
 .hull-types/
 .hull-cache/
 .hull-qa/
 .tsbuild/
+.cloudflare/
 .creative/
 captures/
+cosmos/qa/
 .DS_Store
 *.log
 .env
@@ -14,5 +17,3 @@ captures/
 .npmrc
 *.pem
 *.key
-.hull-cf.local.json
-qa/

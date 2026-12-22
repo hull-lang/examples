@@ -87,9 +87,10 @@ function feltBadDevMiddleware(): Plugin {
 }
 
 export default defineConfig({
+  base: "./",
   plugins: [
     hull({
-      hullBin: process.env.HULL_BIN || resolve(process.cwd(), "../../hull/zig-out/bin/hull"),
+      ...(process.env.HULL_BIN ? { hullBin: process.env.HULL_BIN } : {}),
       check: true,
       dts: false,
     }),
@@ -99,8 +100,7 @@ export default defineConfig({
     fs: {
       allow: [
         resolve(process.cwd()),
-        resolve(process.cwd(), "../../hull-engine"),
-        resolve(process.cwd(), "../../hull"),
+        resolve(process.cwd(), "node_modules/@hull-lang/engine"),
       ],
     },
   },

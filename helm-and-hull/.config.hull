@@ -1,6 +1,6 @@
 config {
   strict: true
   packages {
-    "hull-engine": "../../hull-engine"
+    "hull-engine": "./node_modules/@hull-lang/engine"
   }
 }

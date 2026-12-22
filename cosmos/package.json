@@ -1,41 +1,40 @@
 {
-  "name": "hull-cosmos",
+  "name": "@hull-lang/example-cosmos",
   "version": "0.1.0",
   "private": true,
   "license": "MIT",
-  "homepage": "https://cosmos.hull-lang.org",
+  "homepage": "https://hull-lang.github.io/examples/cosmos/",
   "repository": {
     "type": "git",
-    "url": "https://github.com/hull-lang/hull-cosmos.git"
+    "url": "https://github.com/hull-lang/examples.git",
+    "directory": "cosmos"
   },
   "type": "module",
   "scripts": {
-    "dev": "sh -c 'HULL_BIN=\"${HULL_BIN:-$(pwd)/../../hull/zig-out/bin/hull}\" HULL_NO_DOWNLOAD=1 vite'",
-    "types": "sh -c 'HULL_BIN=\"${HULL_BIN:-$(pwd)/../../hull/zig-out/bin/hull}\" HULL_NO_DOWNLOAD=1 bunx hull-vite types'",
+    "dev": "node ../scripts/run-hull.mjs bunx vite",
+    "types": "node ../scripts/run-hull.mjs bunx hull-vite types",
     "typecheck": "bun run types && bunx tsc --noEmit",
-    "build": "bun run types && bunx tsc --noEmit && sh -c 'HULL_BIN=\"${HULL_BIN:-$(pwd)/../../hull/zig-out/bin/hull}\" HULL_NO_DOWNLOAD=1 vite build'",
-    "smoke": "sh -c 'HULL_BIN=\"${HULL_BIN:-$(pwd)/../../hull/zig-out/bin/hull}\" HULL_NO_DOWNLOAD=1 bunx hull-vite smoke . --entry=/src/main.tsx --entry=/src/cosmos.hull?wasm --entry=/src/cosmos.hull?compute --entry=/src/render.wgsl --entry=/src/post.wgsl'",
-    "deploy": "bun run build && cf deploy dist/public",
+    "build": "bun run types && bunx tsc --noEmit && node ../scripts/run-hull.mjs bunx vite build",
+    "smoke": "node ../scripts/run-hull.mjs bunx hull-vite smoke . --entry=/src/main.tsx --entry=/src/cosmos.hull?wasm --entry=/src/cosmos.hull?compute --entry=/src/render.wgsl --entry=/src/post.wgsl",
     "perf": "hull-vite perf",
     "qa": "node scripts/qa-capture.mjs"
   },
   "dependencies": {
-    "@hull-lang/sdk": "file:../../hull/js/hull-sdk",
+    "@hull-lang/sdk": "^0.6.0",
     "@solidjs/web": "^2.0.5",
     "solid-js": "^2.0.5"
   },
   "devDependencies": {
-    "@hull-lang/vite": "file:../../hull/js/hull-vite",
+    "@hull-lang/vite": "^0.6.0",
     "@solidjs/vite-plugin": "^3.0.1",
     "@webgpu/types": "^0.1.60",
     "binaryen": "132.0.0",
     "terser": "^5.51.4",
     "typescript": "^5.8.0",
-    "vite": "^8.4.5",
-    "webgpu": "^0.6.2"
+    "vite": "^8.4.5"
   },
-  "overrides": {
-    "@hull-lang/sdk": "file:../../hull/js/hull-sdk"
+  "optionalDependencies": {
+    "webgpu": "^0.6.2"
   },
   "trustedDependencies": [
     "webgpu"

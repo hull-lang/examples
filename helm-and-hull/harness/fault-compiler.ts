@@ -1,15 +1,18 @@
 // Isolated scratch-dir Hull fault compiler for negative oracle testing (never touches repo files).
 
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { resolveHullBin } from "@hull-lang/vite";
 import { ENGINE_ROOT, isHelmHullModule, type HelmHullModule } from "./sim-loader.ts";
 
-const HULL_BIN = process.env["HULL_BIN"] || resolve(ENGINE_ROOT, "../../hull/zig-out/bin/hull");
-const HULL_ENGINE_DIR = resolve(ENGINE_ROOT, "../../hull-engine");
-const HULL_ENV = { ...process.env, HULL_BIN, HULL_NO_DOWNLOAD: "1" };
+const SIBLING_HULL = resolve(ENGINE_ROOT, "../../hull/zig-out/bin/hull");
+const HULL_BIN =
+  process.env["HULL_BIN"] || (existsSync(SIBLING_HULL) ? SIBLING_HULL : resolveHullBin(ENGINE_ROOT));
+const HULL_ENGINE_DIR = resolve(ENGINE_ROOT, "node_modules/@hull-lang/engine");
+const HULL_ENV = { ...process.env, HULL_BIN };
 
 export interface CompiledFaultVariant {
   readonly mod: HelmHullModule;

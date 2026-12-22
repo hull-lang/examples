@@ -2,9 +2,10 @@
 // FPS-invariant StageClock, and Vite dev server smoke check (`runDevSmokeCheck`).
 
 import { describe, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import type { HullHmrModuleLike, HullSlabLayoutLike } from "@hull-lang/sdk";
-import { runDevSmokeCheck } from "@hull-lang/vite";
+import { resolveHullBin, runDevSmokeCheck } from "@hull-lang/vite";
 import { createServer } from "vite";
 import { decodeBytesBase64 } from "@hull-lang/engine/core/host/capture";
 import * as gameMod from "../../dist/helm-and-hull/program.js";
@@ -16,7 +17,9 @@ import { createGameSession, type SessionPhase } from "../../src/session.ts";
 import type { StageClock } from "../../src/stage.ts";
 
 const ROOT = resolve(import.meta.dir, "../..");
-const HULL_BIN = process.env.HULL_BIN ?? resolve(ROOT, "../../hull/zig-out/bin/hull");
+const SIBLING_HULL = resolve(ROOT, "../../hull/zig-out/bin/hull");
+const HULL_BIN =
+  process.env.HULL_BIN ?? (existsSync(SIBLING_HULL) ? SIBLING_HULL : resolveHullBin(ROOT));
 
 interface MockHmrProg extends HmrProgramLike {
   readonly id: string;
