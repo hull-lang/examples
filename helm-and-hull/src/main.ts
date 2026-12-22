@@ -1,5 +1,5 @@
 // Helm & Hull — Thin WebGPU browser host entry point.
-// Mounts vanilla DOM HUD, Session FSM, StormSceneRenderer, Controls, Audio, and Atomic HMR.
+// Mounts vanilla DOM HUD (1v1 | 4v4, NN default), Session FSM, StormSceneRenderer, Controls, Audio, and Atomic HMR.
 
 import { createGpuContext, type GpuContext } from "@hull-lang/sdk";
 import goalCaptainUrl from "../ai/goal_captain.bin?url";
@@ -19,19 +19,9 @@ function detectTouchDevice(): boolean {
   return "ontouchstart" in window || navigator.maxTouchPoints > 0;
 }
 
-function readOnlineUrlFromLocation(): string | null {
-  try {
-    const raw = new URLSearchParams(window.location.search).get("ws")?.trim() ?? "";
-    return raw.length > 0 ? raw : null;
-  } catch {
-    return null;
-  }
-}
-
 export function mountHelmAndHull(root: HTMLElement): () => void {
   const ctrl = new AbortController();
   const { signal } = ctrl;
-  const initialWsUrl = readOnlineUrlFromLocation();
 
   let gpuCtx: GpuContext | null = null;
   let renderer: StormSceneRenderer | null = null;
@@ -40,13 +30,10 @@ export function mountHelmAndHull(root: HTMLElement): () => void {
   const audio = createStormAudio();
   const ui = createHudUi({
     root,
-    showDevPin: import.meta.env.DEV,
     callbacks: {
       onSelectMode: (mode) => session.selectMode(mode),
-      onToggleAi: () => session.toggleAi(),
       onStart: () => session.start(),
       onPlayAgain: () => session.playAgain(),
-      onCaptureFeltBad: () => { if (import.meta.env.DEV) session.captureFeltBad(); },
     },
   });
 
@@ -60,18 +47,10 @@ export function mountHelmAndHull(root: HTMLElement): () => void {
   });
 
   const session = createGameSession({
-    initialMode: initialWsUrl !== null ? "online" : "duel",
-    initialOnlineUrl: initialWsUrl,
+    initialMode: "duel",
     ui,
     input,
     audio,
-    onRequestOnlineUrl: (prev) => {
-      const entered = window.prompt(
-        "Enter Helm & Hull WebSocket room URL (ws:// or wss://)",
-        prev ?? "ws://127.0.0.1:8787/room/duel",
-      );
-      return entered !== null && entered.trim().length > 0 ? entered.trim() : null;
-    },
   });
 
   const maxDprForDevice = (): number => (input.isTouchDevice() || detectTouchDevice() ? 1.5 : 2.0);
@@ -126,6 +105,7 @@ export function mountHelmAndHull(root: HTMLElement): () => void {
   void (async () => {
     try {
       const maxDpr = detectTouchDevice() ? 1.5 : 2.0;
+      ui.setLoadingStage("Loading Simulation, Fleet & AI...");
       const nnPromise: Promise<CaptainPolicy | null> = loadNnPolicy(goalCaptainUrl, { signal }).catch(() => null);
       const [ctx, , megaRes, nnPolicy] = await Promise.all([
         createGpuContext(ui.canvas, {
@@ -147,6 +127,7 @@ export function mountHelmAndHull(root: HTMLElement): () => void {
         throw new Error(`Failed to fetch mega-buffer (HTTP ${megaRes.status})`);
       }
 
+      ui.setLoadingStage("Compiling WebGPU Shaders...");
       cachedMegaBuf = await megaRes.arrayBuffer();
       if (signal.aborted) { nnPolicy?.dispose(); ctx.dispose(); return; }
 

@@ -65,10 +65,10 @@ export function decodeActionToCommand(action: Float32Array, shipYaw: number, out
   const aimYaw = Math.fround(wrapAngle(shipYaw + aimRaw * Math.PI));
 
   let buttons = 0;
-  if (Number.isFinite(firePortLogit) && firePortLogit > 0) buttons |= BTN_FIRE_PORT;
-  if (Number.isFinite(fireStbdLogit) && fireStbdLogit > 0) buttons |= BTN_FIRE_STBD;
+  if (Number.isFinite(firePortLogit) && firePortLogit > 0.3) buttons |= BTN_FIRE_PORT;
+  if (Number.isFinite(fireStbdLogit) && fireStbdLogit > 0.3) buttons |= BTN_FIRE_STBD;
   if (Number.isFinite(braceLogit)) {
-    if (braceLogit > 0) buttons |= BTN_BRACE;
+    if (braceLogit > 0.2) buttons |= BTN_BRACE;
     else if (braceLogit < -0.55 && sailSig > 0.4) buttons |= BTN_RAM;
   }
 

@@ -1,6 +1,7 @@
 // Goal-oriented combat rollout & team-wide mirrored-side summary using canonical Wasm SIMD128 MLP.
 
 import { decodeActionToCommand } from "../ai/policy.ts";
+import { BTN_FIRE_PORT, BTN_FIRE_STBD } from "../host/controls.ts";
 import { fillGaussianNoise, MLP_INPUT_DIM } from "@hull-lang/engine/parts/nn/weights";
 import { getBotFn } from "./bots.ts";
 import { checkFiniteAndBounds } from "./playtest-checks.ts";
@@ -33,6 +34,33 @@ function stepOpponentSlot(
   const inp = getBotFn(opponent)(prog, slot, tick);
   prog.actions.set_input(slot, Math.fround(inp.rudder), inp.sail_cmd | 0, Math.fround(inp.aim_yaw), inp.buttons >>> 0);
   return true;
+}
+
+function hasEnemyInBroadsideArc(
+  prog: SimHullProgram,
+  slot: number,
+  candTeam: TeamSide,
+  sideSign: -1 | 1,
+): boolean {
+  const { Ships } = prog.tables;
+  const mx = Ships.x[slot] ?? 0;
+  const mz = Ships.z[slot] ?? 0;
+  const yaw = Ships.yaw[slot] ?? 0;
+  const beamYaw = yaw + sideSign * (Math.PI * 0.5);
+  const n = Math.min(Ships.len, 32);
+  for (let i = 0; i < n; i++) {
+    const es = (Ships.order[i] ?? 0) & 31;
+    if ((Ships.team[es] ?? 0) === candTeam || (Ships.status[es] ?? 2) !== 0) continue;
+    const dx = (Ships.x[es] ?? 0) - mx;
+    const dz = (Ships.z[es] ?? 0) - mz;
+    const d2 = dx * dx + dz * dz;
+    if (d2 > 64 * 64) continue;
+    let diff = Math.atan2(dx, dz) - beamYaw;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    if (Math.abs(diff) <= 0.52) return true;
+  }
+  return false;
 }
 
 /**
@@ -84,6 +112,13 @@ export function runGoalEpisodeWasm(
   let survivalTicks = 0;
   let stuckTicks = 0;
   let ownBroadsideHits = 0;
+  let goodVolleys = 0;
+  let blindVolleys = 0;
+  const prePortReady = new Uint8Array(32);
+  const preStbdReady = new Uint8Array(32);
+  const prePortInArc = new Uint8Array(32);
+  const preStbdInArc = new Uint8Array(32);
+  let engageSum = 0;
   let speedSum = 0;
   let activeShipSamples = 0;
   let nanOrOob = false;
@@ -109,6 +144,11 @@ export function runGoalEpisodeWasm(
             break;
           }
           decodeActionToCommand(scratch.act0, ships.yaw[s] ?? 0, scratch.cmd0);
+          const btns = scratch.cmd0.buttons;
+          prePortReady[s] = (btns & BTN_FIRE_PORT) !== 0 && (ships.port_cd[s] ?? 1) <= 0.02 ? 1 : 0;
+          preStbdReady[s] = (btns & BTN_FIRE_STBD) !== 0 && (ships.stbd_cd[s] ?? 1) <= 0.02 ? 1 : 0;
+          if (prePortReady[s] === 1) prePortInArc[s] = hasEnemyInBroadsideArc(prog, s, candTeam, -1) ? 1 : 0;
+          if (preStbdReady[s] === 1) preStbdInArc[s] = hasEnemyInBroadsideArc(prog, s, candTeam, 1) ? 1 : 0;
           applySlotCommand(prog, s, scratch.cmd0);
         }
       } else if (!stepOpponentSlot(prog, s, scenario.opponent, t, hasSelfPlay, scratch)) {
@@ -121,6 +161,21 @@ export function runGoalEpisodeWasm(
     const frozen = (match.freeze_ticks[0] ?? 0) > 0;
     prog.actions.step_tick();
     ticks += 1;
+
+    for (let i = 0; i < n; i++) {
+      const s = (ships.order[i] ?? 0) & 31;
+      if ((ships.team[s] ?? 0) !== candTeam) continue;
+      if (prePortReady[s] === 1 && (ships.port_cd[s] ?? 0) > 0.4) {
+        if (prePortInArc[s] === 1) goodVolleys += 1;
+        else blindVolleys += 1;
+      }
+      if (preStbdReady[s] === 1 && (ships.stbd_cd[s] ?? 0) > 0.4) {
+        if (preStbdInArc[s] === 1) goodVolleys += 1;
+        else blindVolleys += 1;
+      }
+      prePortReady[s] = 0;
+      preStbdReady[s] = 0;
+    }
 
     const curTick = clock.tick[0] ?? 0;
     if (!frozen && curTick <= prevClockTick) softLock = true;
@@ -142,6 +197,20 @@ export function runGoalEpisodeWasm(
         activeShipSamples += 1;
         speedSum += Math.min(1.0, spd / 16.5);
         if (spd < 0.8) stuckTicks += 1;
+        // Distance-closing engagement shaping (forces active pursuit of passive/kiting/human ships)
+        const sx = ships.x[s] ?? 0, sz = ships.z[s] ?? 0;
+        let minD2 = 1e9;
+        for (let j = 0; j < n; j++) {
+          const es = (ships.order[j] ?? 0) & 31;
+          if ((ships.team[es] ?? 0) === candTeam || (ships.status[es] ?? 2) !== 0) continue;
+          const dx = (ships.x[es] ?? 0) - sx, dz = (ships.z[es] ?? 0) - sz;
+          const d2 = dx * dx + dz * dz;
+          if (d2 < minD2) minD2 = d2;
+        }
+        if (minD2 < 1e8) {
+          const d = Math.sqrt(minD2);
+          engageSum += Math.max(0, Math.min(1, 1 - Math.max(0, d - 40) / 70));
+        }
       }
     }
     survivalTicks += candAliveNow / teamSize;
@@ -186,17 +255,22 @@ export function runGoalEpisodeWasm(
   const hitsPerShip = ownBroadsideHits / teamSize;
   const stuckPerShip = stuckTicks / teamSize;
   const aliveDiffFrac = (candAliveEnd - enemyAliveEnd) / teamSize;
+  const blindPerShip = blindVolleys / teamSize;
+  const totalVolleys = goodVolleys + blindVolleys;
+  const shotDiscipline = totalVolleys >= 2 ? goodVolleys / totalVolleys : 0.0;
 
   let fitness =
-    (won ? 120.0 : 0.0) +
+    (won ? 140.0 : 0.0) +
     (lost ? -70.0 : 0.0) +
-    1.55 * dmgDealtPerShip -
-    0.9 * dmgTakenPerShip +
-    36.0 * aliveDiffFrac +
-    0.75 * hitsPerShip -
+    1.65 * dmgDealtPerShip -
+    0.85 * dmgTakenPerShip +
+    42.0 * aliveDiffFrac +
+    1.2 * hitsPerShip +
+    38.0 * shotDiscipline -
+    18.0 * blindPerShip -
     0.015 * stuckPerShip +
-    (won ? 24.0 * (1.0 - ticks / Math.max(1, maxTicks)) : 0.0) +
-    (activeShipSamples > 0 ? 2.0 * (speedSum / activeShipSamples) : 0.0);
+    (won ? 28.0 * (1.0 - ticks / Math.max(1, maxTicks)) : 0.0) +
+    (activeShipSamples > 0 ? 28.0 * (engageSum / activeShipSamples) + 2.5 * (speedSum / activeShipSamples) : 0.0);
 
   if (nanOrOob || softLock) fitness -= 500.0;
 

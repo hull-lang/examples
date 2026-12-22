@@ -37,16 +37,12 @@ function buildScalarConst125Wasm(repeat: number): Uint8Array {
 }
 
 describe("Wasm SIMD128 Micro-NN bytecode & weight codec", () => {
-  test("dist/mlp/program.wasm is valid Wasm with >= 10 real SIMD128 0xFD instructions and matches DO bundle", () => {
+  test("dist/mlp/program.wasm is valid Wasm with >= 10 real SIMD128 0xFD instructions", () => {
     const wasmPath = resolve(ROOT, "dist/mlp/program.wasm");
-    const doWasmPath = resolve(ROOT, "net/do-server/wasm/mlp_infer.wasm");
     expect(existsSync(wasmPath)).toBe(true);
-    expect(existsSync(doWasmPath)).toBe(true);
     const bytes = new Uint8Array(readFileSync(wasmPath));
-    const doBytes = new Uint8Array(readFileSync(doWasmPath));
     expect(WebAssembly.validate(bytes)).toBe(true);
     expect(auditWasmSimdOpcodes(bytes).simdOpcodeCount).toBeGreaterThanOrEqual(10);
-    expect(doBytes).toEqual(bytes);
   });
 
   test("negative: scalar Wasm module with 10x i32.const 125 (0x41 0xfd 0x00) reports 0 SIMD128 opcodes", () => {

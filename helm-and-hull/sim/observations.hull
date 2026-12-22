@@ -40,7 +40,7 @@ fn pack_ship_obs(raw_slot: i32, raw_ship_n: i32, ar: f32, sim_t: f32, storm: f32
   let wave_amp = helm_wave_amp(storm)
   AgentObs.obs[base + 13] = clamp(wave_height(mx, mz, sim_t, wave_amp) / 3.0, -1.0, 1.0)
 
-  // 14..21: cannon reloads (exact CannonDefs.reload_sec), ammo readiness, wind, speed, arena radial
+  // 14..21: cannon reloads (exact CannonDefs.reload_sec), port fire-solution (filled after enemy scan), wind, speed, arena radial
   let port_rdy = clamp(1.0 - Ships.port_cd[slot] / reload_s, 0.0, 1.0)
   let stbd_rdy = clamp(1.0 - Ships.stbd_cd[slot] / reload_s, 0.0, 1.0)
   let spd = sqrt(mvx * mvx + mvz * mvz)
@@ -49,14 +49,14 @@ fn pack_ship_obs(raw_slot: i32, raw_ship_n: i32, ar: f32, sim_t: f32, storm: f32
   let rel_wind = wrap_angle(wind_ang - yaw)
   AgentObs.obs[base + 14] = port_rdy * 2.0 - 1.0
   AgentObs.obs[base + 15] = stbd_rdy * 2.0 - 1.0
-  AgentObs.obs[base + 16] = clamp(port_rdy + stbd_rdy - 1.0, -1.0, 1.0)
+  AgentObs.obs[base + 16] = -1.0
   AgentObs.obs[base + 17] = cos(rel_wind)
   AgentObs.obs[base + 18] = sin(rel_wind)
   AgentObs.obs[base + 19] = clamp(spd / max_spd, 0.0, 1.0) * 2.0 - 1.0
   AgentObs.obs[base + 20] = clamp(radial / ar, 0.0, 1.0) * 2.0 - 1.0
   AgentObs.obs[base + 21] = sin(wrap_angle(inward_yaw - yaw))
 
-  // Fresh live scan: nearest enemy e1, 2nd nearest enemy e2, nearest alive ally, team counts
+  // Fresh live scan: nearest enemy e1, 2nd nearest enemy e2, nearest alive ally, team counts, broadside fire solutions
   let mut e1_slot: i32 = -1
   let mut e1_d2: f32 = 1000000000.0
   let mut e2_slot: i32 = -1
@@ -67,6 +67,10 @@ fn pack_ship_obs(raw_slot: i32, raw_ship_n: i32, ar: f32, sim_t: f32, storm: f32
   let mut enemy_total: i32 = 0
   let mut ally_alive: i32 = 0
   let mut ally_total: i32 = 0
+  let mut port_in_arc: f32 = -1.0
+  let mut stbd_in_arc: f32 = -1.0
+  let port_beam_yaw = yaw - 1.5707963
+  let stbd_beam_yaw = yaw + 1.5707963
 
   for j in 0..ship_n {
     let s = i32(Ships.order[j]) & 31
@@ -92,6 +96,15 @@ fn pack_ship_obs(raw_slot: i32, raw_ship_n: i32, ar: f32, sim_t: f32, storm: f32
         let edx = Ships.x[s] - mx
         let edz = Ships.z[s] - mz
         let ed2 = edx * edx + edz * edz
+        if ed2 <= 3844.0 {
+          let e_ang = atan2(edx, edz)
+          if abs(wrap_angle(e_ang - port_beam_yaw)) <= 0.52 {
+            port_in_arc = 1.0
+          }
+          if abs(wrap_angle(e_ang - stbd_beam_yaw)) <= 0.52 {
+            stbd_in_arc = 1.0
+          }
+        }
         if ed2 < e1_d2 {
           e2_d2 = e1_d2
           e2_slot = e1_slot
@@ -105,6 +118,8 @@ fn pack_ship_obs(raw_slot: i32, raw_ship_n: i32, ar: f32, sim_t: f32, storm: f32
     }
   }
 
+  AgentObs.obs[base + 16] = port_in_arc
+
   // Keep Ships.target_h fresh with live e1
   if e1_slot >= 0 and e1_slot < 32 {
     Ships.target_h[slot] = Ships.self_h[e1_slot]
@@ -112,7 +127,7 @@ fn pack_ship_obs(raw_slot: i32, raw_ship_n: i32, ar: f32, sim_t: f32, storm: f32
     Ships.target_h[slot] = u32(0)
   }
 
-  // 22..35: live nearest enemy e1
+  // 22..35: live nearest enemy e1 (lane 27 = starboard fire-solution cue)
   if e1_slot >= 0 and e1_slot < 32 {
     let dx1 = Ships.x[e1_slot] - mx
     let dz1 = Ships.z[e1_slot] - mz
@@ -124,7 +139,7 @@ fn pack_ship_obs(raw_slot: i32, raw_ship_n: i32, ar: f32, sim_t: f32, storm: f32
     AgentObs.obs[base + 24] = clamp(dist1 / ar, 0.0, 1.0) * 2.0 - 1.0
     AgentObs.obs[base + 25] = sin_b1
     AgentObs.obs[base + 26] = cos(brg1)
-    AgentObs.obs[base + 27] = clamp(abs(sin_b1) * 2.0 - 1.0, -1.0, 1.0)
+    AgentObs.obs[base + 27] = stbd_in_arc
     AgentObs.obs[base + 28] = clamp((Ships.vx[e1_slot] - mvx) / (max_spd * 2.0), -1.0, 1.0)
     AgentObs.obs[base + 29] = clamp((Ships.vz[e1_slot] - mvz) / (max_spd * 2.0), -1.0, 1.0)
     AgentObs.obs[base + 30] = clamp(Ships.hp[e1_slot] / max(Ships.max_hp[e1_slot], 1.0), 0.0, 1.0) * 2.0 - 1.0

@@ -12,14 +12,11 @@
     "assets/**/*.ts",
     "assets/*.json",
     "host/**/*.ts",
-    "net/*.ts",
     "render/**/*.ts",
     "src/**/*.ts",
     ".hull-types/**/*.d.ts"
   ],
   "exclude": [
-    "net/do-server/**",
-    "net/test_harness.ts",
     "**/*.test.ts"
   ]
 }

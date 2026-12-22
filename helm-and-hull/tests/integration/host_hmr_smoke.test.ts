@@ -11,8 +11,6 @@ import * as gameMod from "../../dist/helm-and-hull/program.js";
 import {
   buildFeltBadEnvelope, FeltBadCaptureRecorder, formatSlabHash,
 } from "../../host/capture.ts";
-import { encodeWelcome } from "../../net/protocol.ts";
-import { createMockTransport } from "../../net/test_harness.ts";
 import { createHmrSwapController, type HmrProgramLike } from "../../src/hmr.ts";
 import { createGameSession, type SessionPhase } from "../../src/session.ts";
 import type { StageClock } from "../../src/stage.ts";
@@ -124,18 +122,19 @@ describe("Atomic HMR swap controller (hmr.ts)", () => {
 });
 
 describe("Game Session FSM (session.ts)", () => {
-  test("preserves queued Fleet click during Loading, freezes on Ended, and halts cleanly on Failed", () => {
+  test("preserves queued 4v4 click during Loading, keeps time flowing on Ended until delayed reveal, and halts on Failed", () => {
     const prog = gameMod.createProgram();
     const phases: SessionPhase[] = [];
     const session = createGameSession({
       initialMode: "duel",
       initialSeed: 42,
+      endOverlayDelaySec: 0.5,
       onPhaseChange: (p) => { phases.push(p); },
     });
 
     try {
       expect(session.state).toBe("Loading");
-      // User clicks Fleet while still Loading -> must NOT be overwritten by default duel init.
+      // User clicks 4v4 while still Loading -> must NOT be overwritten by default duel init.
       session.selectMode("fleet");
       expect(session.mode).toBe("fleet");
 
@@ -147,9 +146,9 @@ describe("Game Session FSM (session.ts)", () => {
 
       expect(session.state).toBe("Playing");
       expect(session.mode).toBe("fleet");
-      expect(prog.tables.Ships.len).toBe(32);
+      expect(prog.tables.Ships.len).toBe(8);
 
-      // Step 2 frames normally, then finish match so session enters Ended.
+      // Step 1 frame normally, then finish match so session enters Ended.
       expect(session.advanceFrame(1 / 60)).toBe(1);
       // Sink all Team 1 ships so next step triggers Victory -> Ended.
       for (let i = 0; i < prog.tables.Ships.len; i++) {
@@ -158,10 +157,17 @@ describe("Game Session FSM (session.ts)", () => {
       }
       session.advanceFrame(1 / 60);
       expect(session.state).toBe("Ended");
+      expect(session.endOverlayRevealed).toBe(false);
 
+      // World keeps stepping during Ended so defeated ships visibly sink before overlay fades in.
       const tickAtEnd = prog.tables.Clock.tick[0] ?? 0;
-      expect(session.advanceFrame(1 / 60)).toBe(0);
-      expect(prog.tables.Clock.tick[0]).toBe(tickAtEnd);
+      expect(session.advanceFrame(1 / 60)).toBe(1);
+      expect(prog.tables.Clock.tick[0]).toBeGreaterThan(tickAtEnd);
+      expect(session.endOverlayRevealed).toBe(false);
+
+      // Advance past endOverlayDelaySec (0.5s) -> Play Again overlay reveals.
+      for (let f = 0; f < 35; f++) session.advanceFrame(1 / 60);
+      expect(session.endOverlayRevealed).toBe(true);
 
       // Failed halts cleanly.
       session.fail("WebGPU device lost");
@@ -172,56 +178,6 @@ describe("Game Session FSM (session.ts)", () => {
     } finally {
       session.dispose();
       prog.dispose();
-    }
-  });
-
-  test("Online direct startup supports FeltBad capture and same-layout HMR swap without using disposed memory", async () => {
-    const mock = createMockTransport({ autoOpen: false });
-    const renderedSlots: number[] = [];
-    const session = createGameSession({
-      initialMode: "online",
-      initialOnlineUrl: "ws://127.0.0.1:8787/room/hmr-test",
-      initialSeed: 42,
-      transportFactory: () => mock.transport,
-    });
-    const hmr = createHmrSwapController<gameMod.HullProgram, gameMod.HullLayout>({
-      onProgramSwapped: (nextProg, nextLayout) => { session.onHmrProgramSwapped(nextProg, nextLayout); },
-    });
-    const modLike: HullHmrModuleLike<gameMod.HullProgram, gameMod.HullLayout> = {
-      HULL_LAYOUT: gameMod.HULL_LAYOUT,
-      createProgram: () => gameMod.createProgram(),
-    };
-    try {
-      await hmr.swap(modLike);
-      const firstProg = hmr.current;
-      expect(firstProg).not.toBeNull();
-      session.markReady({
-        getProgram: () => hmr.current,
-        getLayout: () => hmr.layout,
-        renderer: null,
-        renderFrame: (_p, _a, _dt, _dbg, _aim, slot) => { renderedSlots.push(slot); },
-      });
-      mock.triggerOpen();
-      mock.deliver(encodeWelcome({
-        shipSlot: 1, shipCount: 2, seed: 42, serverTick: 0,
-        layoutHash: gameMod.HULL_LAYOUT.layoutHash, buildHash: gameMod.HULL_LAYOUT.buildHash,
-      }));
-      // Direct Online capture must succeed without throwing uninitialized recorder error.
-      const cap = await session.captureFeltBad();
-      expect(cap).not.toBeNull();
-      expect(cap?.envelope.summary["controlledSlot"]).toBe(1);
-      expect(session.advanceFrame(1 / 30)).toBeGreaterThanOrEqual(1);
-      expect(renderedSlots[renderedSlots.length - 1]).toBe(1);
-
-      // Same-layout HMR swap disposes firstProg; subsequent advanceFrame must use migrated live program cleanly.
-      const swapRes = await hmr.swap(modLike);
-      expect(swapRes.applied).toBe(true);
-      expect(firstProg?.disposed).toBe(true);
-      expect(hmr.current?.disposed).toBe(false);
-      expect(session.advanceFrame(1 / 30)).toBeGreaterThanOrEqual(1);
-    } finally {
-      session.dispose();
-      hmr.dispose();
     }
   });
 });

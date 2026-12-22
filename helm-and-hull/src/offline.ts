@@ -58,6 +58,12 @@ export interface OfflineSession {
     audio: StormAudioHandle | null,
     renderer: StormSceneRenderer | null,
   ): OfflineOutcome | null;
+  /** Keeps the ocean, sinking ships, debris, and VFX advancing smoothly after match end. */
+  stepPostMatch(
+    prog: HullProgram,
+    audio: StormAudioHandle | null,
+    renderer: StormSceneRenderer | null,
+  ): void;
   captureFeltBad(
     prog: HullProgram,
     layout: HullLayout,
@@ -103,7 +109,7 @@ export function createOfflineSession(opts: OfflineSessionOptions): OfflineSessio
     controlledSlot = nextControlledSlot;
     seed = explicitSeed !== undefined ? ((explicitSeed >>> 0) || 1) : nextLcgSeed(seed);
     prog.actions.hull_reset_authoritative();
-    prog.actions.reset_match_ex(seed, mode === "fleet" ? 32 : 2);
+    prog.actions.reset_match_ex(seed, mode === "fleet" ? 8 : 2);
     recorder.reset(prog);
     renderer?.resetVfx();
     aimState.activeSide = 0;
@@ -148,6 +154,19 @@ export function createOfflineSession(opts: OfflineSessionOptions): OfflineSessio
     return null;
   };
 
+  const stepPostMatch = (
+    prog: HullProgram,
+    audio: StormAudioHandle | null,
+    renderer: StormSceneRenderer | null,
+  ): void => {
+    const slot = controlledSlot ?? 0;
+    prog.actions.set_input(slot, 0, 0, 0, 0);
+    stepAllAiSlots(prog, slot, activePolicy());
+    prog.actions.step_tick();
+    renderer?.ingestVfx(prog);
+    audio?.drain(prog);
+  };
+
   return {
     get mode() { return mode; },
     get seed() { return seed; },
@@ -174,6 +193,7 @@ export function createOfflineSession(opts: OfflineSessionOptions): OfflineSessio
       recorder.reset(prog);
     },
     stepTick,
+    stepPostMatch,
     captureFeltBad: (prog, layout, perf, overrides) =>
       saveFeltBadEnvelope(
         buildFeltBadEnvelope({

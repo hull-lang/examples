@@ -27,15 +27,16 @@ fn stage_late_camera(dt: f32) {
     }
   }
 
-  let desired_x = sx - sin(syaw) * 34.0
-  let desired_y = sy + 20.0
-  let desired_z = sz - cos(syaw) * 34.0
+  let cam_sy = max(sy, -1.5)
+  let desired_x = sx - sin(syaw) * 41.0
+  let desired_y = cam_sy + 23.5
+  let desired_z = sz - cos(syaw) * 41.0
   let blend = clamp(4.5 * dt, 0.0, 1.0)
   Camera.pos_x[0] += (desired_x - Camera.pos_x[0]) * blend
   Camera.pos_y[0] += (desired_y - Camera.pos_y[0]) * blend
   Camera.pos_z[0] += (desired_z - Camera.pos_z[0]) * blend
   Camera.target_x[0] += (tgt_x - Camera.target_x[0]) * blend
-  Camera.target_y[0] += ((sy + 2.0) - Camera.target_y[0]) * blend
+  Camera.target_y[0] += ((cam_sy + 2.0) - Camera.target_y[0]) * blend
   Camera.target_z[0] += (tgt_z - Camera.target_z[0]) * blend
   Camera.shake[0] = max(0.0, Camera.shake[0] - Camera.shake_decay[0] * dt)
 }

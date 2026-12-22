@@ -53,22 +53,25 @@ export function computeCenteredRanks(fitnesses: Float32Array): Float32Array {
 function buildGoalScenarios(gen: number, baseSeed: number, maxTicks: number, hasSelfPlay: boolean): GoalScenario[] {
   const sDuelA = trainSeedFor(baseSeed, gen, 1);
   const sDuelB = trainSeedFor(baseSeed, gen, 2);
+  const sIdle = trainSeedFor(baseSeed, gen, 4);
   const sFleet = trainSeedFor(baseSeed, gen, 3);
   const altOpp: OpponentKind =
-    hasSelfPlay && gen >= 40 && gen % 4 === 0
+    hasSelfPlay && gen >= 50 && gen % 4 === 0
       ? "SelfPlay"
-      : gen % 3 === 0
-        ? "AggroBroadside"
-        : gen % 3 === 1
-          ? "KiteSniper"
+      : gen % 2 === 0
+        ? "KiteSniper"
+        : gen % 3 === 0
+          ? "AggroBroadside"
           : "Rammer";
   const altSide: TeamSide = gen % 2 === 0 ? 0 : 1;
+  const idleSide: TeamSide = gen % 2 === 0 ? 1 : 0;
   return [
     { seed: sDuelA, shipCount: 2, candidateTeam: 0, opponent: "Scripted", maxTicks },
     { seed: sDuelA, shipCount: 2, candidateTeam: 1, opponent: "Scripted", maxTicks },
+    { seed: sIdle, shipCount: 2, candidateTeam: idleSide, opponent: "Idle", maxTicks: Math.min(maxTicks, 1400) },
     { seed: sDuelB, shipCount: 2, candidateTeam: altSide, opponent: altOpp, maxTicks },
-    { seed: sFleet, shipCount: 8, candidateTeam: 0, opponent: "Scripted", maxTicks: Math.min(maxTicks, 1000) },
-    { seed: sFleet, shipCount: 8, candidateTeam: 1, opponent: "Scripted", maxTicks: Math.min(maxTicks, 1000) },
+    { seed: sFleet, shipCount: 8, candidateTeam: 0, opponent: "Scripted", maxTicks: Math.max(maxTicks, 1800) },
+    { seed: sFleet, shipCount: 8, candidateTeam: 1, opponent: "Scripted", maxTicks: Math.max(maxTicks, 1800) },
   ];
 }
 
@@ -135,10 +138,10 @@ export async function trainOpenAiEs(opts: TrainOptions = {}) {
 
   const checkpointGoalScenarios: GoalScenario[] = CHECKPOINT_GOAL_SEEDS.map((seed, i) => ({
     seed,
-    shipCount: i < 12 ? 2 : 8,
+    shipCount: i < 14 ? 2 : 8,
     candidateTeam: i % 2 === 0 ? 0 : 1,
-    opponent: "Scripted",
-    maxTicks: i < 12 ? 1600 : 1200,
+    opponent: i < 8 ? "Scripted" : i < 11 ? "Idle" : i < 14 ? "KiteSniper" : "Scripted",
+    maxTicks: i < 14 ? 1800 : 2200,
   }));
   const checkpointCuriosityScenarios: CuriosityScenario[] = CHECKPOINT_CURIOSITY_SEEDS.map((seed, i) => ({
     seed,

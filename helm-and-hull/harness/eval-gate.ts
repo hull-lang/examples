@@ -56,10 +56,10 @@ export async function runSideSwapBalanceGate(workers = Math.min(10, availablePar
     }));
     const fleetScenarios: GoalScenario[] = BALANCE_GATE_SEEDS_40.map((seed) => ({
       seed,
-      shipCount: 32,
+      shipCount: 8,
       candidateTeam: 0,
       opponent: "Scripted",
-      maxTicks: 5400,
+      maxTicks: 4200,
     }));
 
     const duelEps = await pool.evalGoalBatch(null, duelScenarios, "Scripted");
@@ -130,8 +130,8 @@ export async function runHeldOutValidationGate(workers = Math.min(10, availableP
       { seed, shipCount: 2, candidateTeam: 1, opponent: "Scripted", maxTicks: 3600 },
     ]);
     const fleet100: GoalScenario[] = pairedSeeds50.flatMap((seed): GoalScenario[] => [
-      { seed, shipCount: 32, candidateTeam: 0, opponent: "Scripted", maxTicks: 5400 },
-      { seed, shipCount: 32, candidateTeam: 1, opponent: "Scripted", maxTicks: 5400 },
+      { seed, shipCount: 8, candidateTeam: 0, opponent: "Scripted", maxTicks: 4200 },
+      { seed, shipCount: 8, candidateTeam: 1, opponent: "Scripted", maxTicks: 4200 },
     ]);
 
     const goalDuel = summarizeGoalEpisodes(await pool.evalGoalBatch(goalWeights, duel100));

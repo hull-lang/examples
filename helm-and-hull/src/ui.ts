@@ -1,48 +1,36 @@
 // Pure zero-dependency vanilla DOM "invisible UI" HUD for Helm & Hull.
-// Renders title screen, 1v1 / 16v16 / Online toggles, honest NN vs Scripted badge,
-// live online sync status, touch thumb ring, postgame banner, and diagnostic error view.
+// Renders clean loading screen, title screen, minimal 1v1 | 4v4 toggle,
+// touch thumb ring, delayed fade-in postgame banner, and diagnostic error view.
 
-import type { CaptainPolicyMode } from "../ai/policy";
 import type { TouchFeedbackState } from "../host/controls";
-import type { SyncState } from "../net/client";
 
-export type HudGameMode = "duel" | "fleet" | "online";
+export type HudGameMode = "duel" | "fleet";
 export type HudSessionState = "Loading" | "Ready" | "Playing" | "Ended" | "Failed";
 export type HudMatchOutcome = "victory" | "defeat" | "draw";
 
-export interface HudOnlineStatus {
-  readonly state: SyncState;
-  readonly slot: number;
-  readonly rttP50Ms: number;
-  readonly rttSamples: number;
-  readonly rollbacks: number;
-  readonly detail: string | null;
-}
-
 export interface HudUiCallbacks {
   readonly onSelectMode: (mode: HudGameMode) => void;
-  readonly onToggleAi: () => void;
   readonly onStart: () => void;
   readonly onPlayAgain: () => void;
-  readonly onCaptureFeltBad?: () => void;
 }
 
 export interface HudUiOptions {
   readonly root: HTMLElement;
-  readonly showDevPin: boolean;
   readonly callbacks: HudUiCallbacks;
+}
+
+export interface HudSessionExtra {
+  readonly outcome?: HudMatchOutcome;
+  readonly detail?: string;
+  readonly revealOverlay?: boolean;
 }
 
 export interface HudUiHandle {
   readonly stage: HTMLDivElement;
   readonly canvas: HTMLCanvasElement;
-  setSessionState(
-    state: HudSessionState,
-    opts?: { readonly outcome?: HudMatchOutcome; readonly detail?: string },
-  ): void;
+  setLoadingStage(text: string): void;
+  setSessionState(state: HudSessionState, opts?: HudSessionExtra): void;
   setMode(mode: HudGameMode): void;
-  setAiMode(mode: CaptainPolicyMode, nnLoaded: boolean): void;
-  setOnlineStatus(status: HudOnlineStatus | null): void;
   setTouchFeedback(state: TouchFeedbackState): void;
   flashToast(msg: string): void;
   dispose(): void;
@@ -68,17 +56,9 @@ function makeButton(cssText: string, text: string, title?: string): HTMLButtonEl
 
 function applyModeStyle(btn: HTMLButtonElement, active: boolean): void {
   btn.style.color = active ? "#f5c278" : "#d8e0e8";
-  btn.style.opacity = active ? "1" : "0.68";
+  btn.style.opacity = active ? "1" : "0.62";
   btn.style.borderBottom = active ? "1.5px solid #f5c278" : "1.5px solid transparent";
   btn.setAttribute("aria-pressed", active ? "true" : "false");
-}
-
-function formatOnlineLabel(st: HudOnlineStatus): string {
-  const slotTag = st.state === "Synced" || st.state === "Ended" ? `P${st.slot + 1}` : "--";
-  const rttTag = st.rttSamples > 0 ? ` ${Math.round(st.rttP50Ms)}ms` : "";
-  const rbTag = st.rollbacks > 0 ? ` rb:${st.rollbacks}` : "";
-  const extra = st.detail !== null && st.detail.length > 0 ? ` · ${st.detail}` : "";
-  return `ONLINE ${st.state.toUpperCase()} · ${slotTag}${rttTag}${rbTag}${extra}`;
 }
 
 export function createHudUi(opts: HudUiOptions): HudUiHandle {
@@ -93,30 +73,21 @@ export function createHudUi(opts: HudUiOptions): HudUiHandle {
   canvas.setAttribute("aria-label", "Helm & Hull Storm Naval Combat");
   stage.appendChild(canvas);
 
+  // Minimal top-right 1v1 | 4v4 mode toggle
   const toolbar = el(
     "div",
-    "position:fixed;top:calc(env(safe-area-inset-top, 0px) + 12px);right:calc(env(safe-area-inset-right, 0px) + 14px);display:flex;gap:10px;align-items:center;z-index:20;opacity:0.62;font-size:12px;letter-spacing:0.1em;text-transform:uppercase;",
+    "position:fixed;top:calc(env(safe-area-inset-top, 0px) + 12px);right:calc(env(safe-area-inset-right, 0px) + 14px);display:flex;gap:8px;align-items:center;z-index:20;opacity:0.7;font-size:12px;letter-spacing:0.12em;text-transform:uppercase;",
   );
   toolbar.dataset.uiOverlay = "true";
 
   const btnCss =
     "background:transparent;border:none;border-bottom:1.5px solid transparent;color:#d8e0e8;cursor:pointer;padding:4px 4px;text-shadow:0 1px 6px rgba(0,0,0,0.88);font:inherit;";
-  const duelBtn = makeButton(btnCss, "1v1");
-  const fleetBtn = makeButton(btnCss, "16v16");
-  const onlineBtn = makeButton(btnCss, "Online", "Connect to WebSocket duel room (?ws=...)");
-  const aiBtn = makeButton(`${btnCss}margin-left:4px;color:#c4d0da;`, "Scripted", "Scripted Broadside");
-  toolbar.append(duelBtn, fleetBtn, onlineBtn, aiBtn);
-
-  const pinBtn = opts.showDevPin
-    ? makeButton(`${btnCss}color:#f5c278;`, "Pin", "Capture Felt Bad snapshot (F)")
-    : null;
-  if (pinBtn !== null) toolbar.appendChild(pinBtn);
+  const duelBtn = makeButton(btnCss, "1v1", "1v1 Duel");
+  const sep = el("span", "opacity:0.35;pointer-events:none;", "|");
+  const squadBtn = makeButton(btnCss, "4v4", "4v4 Squadron Battle");
+  toolbar.append(duelBtn, sep, squadBtn);
   stage.appendChild(toolbar);
 
-  const statusPill = el(
-    "div",
-    "display:none;position:fixed;top:calc(env(safe-area-inset-top, 0px) + 14px);left:calc(env(safe-area-inset-left, 0px) + 16px);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:#d8e4ef;text-shadow:0 1px 6px rgba(0,0,0,0.92);pointer-events:none;z-index:20;opacity:0.78;",
-  );
   const touchOuter = el(
     "div",
     "display:none;position:fixed;width:76px;height:76px;border-radius:50%;border:1.5px solid rgba(244,239,228,0.28);pointer-events:none;z-index:10;",
@@ -125,11 +96,12 @@ export function createHudUi(opts: HudUiOptions): HudUiHandle {
     "div",
     "display:none;position:fixed;width:32px;height:32px;border-radius:50%;background:rgba(245,194,120,0.24);border:1px solid rgba(245,194,120,0.52);pointer-events:none;z-index:11;",
   );
-  stage.append(statusPill, touchOuter, touchInner);
+  stage.append(touchOuter, touchInner);
 
+  // Loading + Title overlay with smooth backdrop fade into the live ocean
   const titleOverlay = el(
     "div",
-    "position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer;text-align:center;padding:24px;z-index:15;",
+    "position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:default;text-align:center;padding:24px;z-index:15;background:#08121c;transition:background-color 420ms ease, opacity 320ms ease;",
   );
   titleOverlay.dataset.uiOverlay = "true";
   const titleHead = el(
@@ -137,16 +109,21 @@ export function createHudUi(opts: HudUiOptions): HudUiHandle {
     "font-size:clamp(26px, 5vw, 48px);font-weight:600;letter-spacing:0.24em;text-shadow:0 3px 22px rgba(0,0,0,0.85);",
     "HELM & HULL",
   );
+  const loadingSpinner = el(
+    "div",
+    "width:22px;height:22px;margin-top:18px;border-radius:50%;border:2px solid rgba(244,239,228,0.18);border-top-color:#f5c278;animation:hh-spin 0.85s linear infinite;",
+  );
   const titleSub = el(
     "div",
-    "margin-top:14px;font-size:13px;letter-spacing:0.18em;text-transform:uppercase;opacity:0.78;text-shadow:0 2px 12px rgba(0,0,0,0.9);",
-    "Loading Fleet...",
+    "margin-top:12px;font-size:12px;letter-spacing:0.18em;text-transform:uppercase;opacity:0.78;text-shadow:0 2px 12px rgba(0,0,0,0.9);",
+    "Initializing WebGPU...",
   );
-  titleOverlay.append(titleHead, titleSub);
+  titleOverlay.append(titleHead, loadingSpinner, titleSub);
 
+  // Delayed smooth fade-in End / Play Again overlay
   const endOverlay = el(
     "div",
-    "display:none;position:fixed;inset:0;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px;z-index:15;background:rgba(8,18,28,0.28);",
+    "position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px;z-index:15;background:rgba(8,18,28,0.34);opacity:0;pointer-events:none;transition:opacity 650ms ease;",
   );
   endOverlay.dataset.uiOverlay = "true";
   const endTitle = el(
@@ -160,7 +137,7 @@ export function createHudUi(opts: HudUiOptions): HudUiHandle {
     "",
   );
   const playAgainBtn = makeButton(
-    "margin-top:20px;padding:10px 22px;background:rgba(12,24,36,0.78);color:#f4efe4;border:1px solid rgba(245,194,120,0.58);border-radius:4px;cursor:pointer;font:inherit;font-size:13px;letter-spacing:0.18em;text-transform:uppercase;text-shadow:0 1px 6px rgba(0,0,0,0.85);",
+    "margin-top:22px;padding:10px 24px;background:rgba(12,24,36,0.82);color:#f4efe4;border:1px solid rgba(245,194,120,0.58);border-radius:4px;cursor:pointer;font:inherit;font-size:13px;letter-spacing:0.18em;text-transform:uppercase;text-shadow:0 1px 6px rgba(0,0,0,0.85);",
     "Play Again",
   );
   endOverlay.append(endTitle, endDetail, playAgainBtn);
@@ -171,7 +148,7 @@ export function createHudUi(opts: HudUiOptions): HudUiHandle {
   );
   const errorOverlay = el(
     "div",
-    "display:none;position:fixed;inset:0;flex-direction:column;align-items:center;justify-content:center;padding:24px;text-align:center;color:#f2a090;font-size:14px;line-height:1.5;background:rgba(8,18,28,0.9);z-index:30;",
+    "display:none;position:fixed;inset:0;flex-direction:column;align-items:center;justify-content:center;padding:24px;text-align:center;color:#f2a090;font-size:14px;line-height:1.5;background:rgba(8,18,28,0.92);z-index:30;",
   );
   const errorHeading = el(
     "div",
@@ -185,87 +162,79 @@ export function createHudUi(opts: HudUiOptions): HudUiHandle {
   root.appendChild(stage);
 
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
+  let currentState: HudSessionState = "Loading";
   let disposed = false;
 
   const onDuel = (): void => callbacks.onSelectMode("duel");
-  const onFleet = (): void => callbacks.onSelectMode("fleet");
-  const onOnline = (): void => callbacks.onSelectMode("online");
-  const onAi = (): void => callbacks.onToggleAi();
-  const onPin = (): void => callbacks.onCaptureFeltBad?.();
-  const onStart = (): void => callbacks.onStart();
+  const onSquad = (): void => callbacks.onSelectMode("fleet");
+  const onStart = (): void => { if (currentState === "Ready") callbacks.onStart(); };
   const onPlayAgain = (): void => callbacks.onPlayAgain();
 
   duelBtn.addEventListener("click", onDuel);
-  fleetBtn.addEventListener("click", onFleet);
-  onlineBtn.addEventListener("click", onOnline);
-  aiBtn.addEventListener("click", onAi);
-  pinBtn?.addEventListener("click", onPin);
+  squadBtn.addEventListener("click", onSquad);
   titleOverlay.addEventListener("click", onStart);
   playAgainBtn.addEventListener("click", onPlayAgain);
 
+  const hideEndOverlay = (): void => {
+    endOverlay.style.opacity = "0";
+    endOverlay.style.pointerEvents = "none";
+  };
+
   const setMode = (mode: HudGameMode): void => {
     applyModeStyle(duelBtn, mode === "duel");
-    applyModeStyle(fleetBtn, mode === "fleet");
-    applyModeStyle(onlineBtn, mode === "online");
-    aiBtn.style.display = mode === "online" ? "none" : "inline-block";
+    applyModeStyle(squadBtn, mode === "fleet");
   };
 
-  const setAiMode = (mode: CaptainPolicyMode, nnLoaded: boolean): void => {
-    const isNn = mode === "nn" && nnLoaded;
-    aiBtn.textContent = isNn ? "NN" : "Scripted";
-    aiBtn.style.color = isNn ? "#f5c278" : "#c4d0da";
-    aiBtn.title = isNn
-      ? "Wasm SIMD128 Neural Captain active (click for Scripted)"
-      : nnLoaded
-        ? "Scripted Broadside active (click for NN)"
-        : "Scripted Broadside active (Wasm SIMD NN unavailable)";
+  const setLoadingStage = (text: string): void => {
+    if (disposed || currentState !== "Loading") return;
+    titleSub.textContent = text;
   };
 
-  const setSessionState = (
-    state: HudSessionState,
-    extra?: { readonly outcome?: HudMatchOutcome; readonly detail?: string },
-  ): void => {
+  const setSessionState = (state: HudSessionState, extra?: HudSessionExtra): void => {
+    currentState = state;
     errorOverlay.style.display = state === "Failed" ? "flex" : "none";
     if (state === "Failed") {
       errorMsg.textContent = extra?.detail ?? "Initialization failed.";
       titleOverlay.style.display = "none";
-      endOverlay.style.display = "none";
+      hideEndOverlay();
       return;
     }
-    if (state === "Loading" || state === "Ready") {
-      titleSub.textContent = state === "Loading" ? "Loading Fleet..." : "Tap or Press Any Key";
+    if (state === "Loading") {
       titleOverlay.style.display = "flex";
-      endOverlay.style.display = "none";
+      titleOverlay.style.background = "#08121c";
+      titleOverlay.style.cursor = "default";
+      loadingSpinner.style.display = "block";
+      titleSub.textContent = extra?.detail ?? "Initializing WebGPU...";
+      hideEndOverlay();
+      return;
+    }
+    if (state === "Ready") {
+      titleOverlay.style.display = "flex";
+      titleOverlay.style.background = "rgba(8,18,28,0.18)";
+      titleOverlay.style.cursor = "pointer";
+      loadingSpinner.style.display = "none";
+      titleSub.textContent = "Tap or Press Any Key";
+      hideEndOverlay();
       return;
     }
     if (state === "Ended") {
+      titleOverlay.style.display = "none";
       const outcome = extra?.outcome ?? "draw";
       endTitle.textContent = outcome === "victory" ? "VICTORY" : outcome === "defeat" ? "DEFEAT" : "DRAW";
       endTitle.style.color = outcome === "victory" ? "#f5c278" : outcome === "defeat" ? "#e87868" : "#d8e0e8";
       const hasDetail = extra?.detail !== undefined && extra.detail.length > 0;
       endDetail.textContent = hasDetail ? (extra.detail ?? "") : "";
       endDetail.style.display = hasDetail ? "block" : "none";
-      titleOverlay.style.display = "none";
-      endOverlay.style.display = "flex";
+      if (extra?.revealOverlay === true) {
+        endOverlay.style.opacity = "1";
+        endOverlay.style.pointerEvents = "auto";
+      } else {
+        hideEndOverlay();
+      }
       return;
     }
     titleOverlay.style.display = "none";
-    endOverlay.style.display = "none";
-  };
-
-  const setOnlineStatus = (status: HudOnlineStatus | null): void => {
-    if (status === null) {
-      statusPill.style.display = "none";
-      return;
-    }
-    statusPill.textContent = formatOnlineLabel(status);
-    statusPill.style.color =
-      status.state === "Desynced" || status.state === "Closed"
-        ? "#f2a090"
-        : status.state === "Synced"
-          ? "#a8e6cf"
-          : "#f5c278";
-    statusPill.style.display = "block";
+    hideEndOverlay();
   };
 
   const setTouchFeedback = (st: TouchFeedbackState): void => {
@@ -296,20 +265,16 @@ export function createHudUi(opts: HudUiOptions): HudUiHandle {
     if (toastTimer !== null) clearTimeout(toastTimer);
     toastTimer = null;
     duelBtn.removeEventListener("click", onDuel);
-    fleetBtn.removeEventListener("click", onFleet);
-    onlineBtn.removeEventListener("click", onOnline);
-    aiBtn.removeEventListener("click", onAi);
-    pinBtn?.removeEventListener("click", onPin);
+    squadBtn.removeEventListener("click", onSquad);
     titleOverlay.removeEventListener("click", onStart);
     playAgainBtn.removeEventListener("click", onPlayAgain);
     root.textContent = "";
   };
 
   setMode("duel");
-  setAiMode("scripted", false);
   setSessionState("Loading");
 
   return {
-    stage, canvas, setSessionState, setMode, setAiMode, setOnlineStatus, setTouchFeedback, flashToast, dispose,
+    stage, canvas, setLoadingStage, setSessionState, setMode, setTouchFeedback, flashToast, dispose,
   };
 }

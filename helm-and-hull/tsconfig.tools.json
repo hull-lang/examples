@@ -13,9 +13,6 @@
     "vite.config.ts",
     "harness/**/*.ts",
     "tests/**/*.ts",
-    "net/test_harness.ts",
-    "net/*.test.ts",
-    "net/do-server/src/sim_layout.ts",
     ".hull-types/**/*.d.ts"
   ]
 }

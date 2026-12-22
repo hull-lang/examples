@@ -13,57 +13,59 @@
     "byteLength": 18200
   },
   "weightsFile": "goal_captain.bin",
-  "sha256": "8b238a3ef63f9a6e9bcf48597faa9cd40c52e13ba586f66a5ef08da41e355a01",
+  "sha256": "99e166d3457ab66e92629ad54cbd66f024de3574d6e5f3166146b94c61c1b975",
   "trainedSeed": 20260701,
-  "generations": 180,
+  "generations": 240,
   "population": 64,
-  "totalEpisodes": 57600,
-  "wallTimeSec": 87.17,
+  "totalEpisodes": 92160,
+  "wallTimeSec": 117.79,
   "summary": {
     "duel100VsScripted": {
       "games": 100,
-      "wins": 98,
-      "losses": 2,
+      "wins": 95,
+      "losses": 3,
       "draws": 0,
-      "winRate": 0.98,
+      "unfinished": 2,
+      "winRate": 0.95,
       "westGames": 50,
-      "westWins": 49,
-      "westWinRate": 0.98,
+      "westWins": 45,
+      "westWinRate": 0.9,
       "eastGames": 50,
-      "eastWins": 49,
-      "eastWinRate": 0.98,
-      "meanFitness": 384.96,
-      "meanDamageDealt": 179.71,
-      "meanDamageTaken": 77.44,
-      "meanDamageDelta": 102.27,
-      "meanSurvivalTicks": 483.2,
+      "eastWins": 50,
+      "eastWinRate": 1,
+      "meanFitness": 484.57,
+      "meanDamageDealt": 178.7,
+      "meanDamageTaken": 82.98,
+      "meanDamageDelta": 95.72,
+      "meanSurvivalTicks": 683.7,
       "speedWinAnomalies": 0,
       "nanOobAnomalies": 0,
       "softLockAnomalies": 0
     },
     "fleet16v16_100VsScripted": {
       "games": 100,
-      "wins": 38,
-      "losses": 6,
-      "draws": 56,
-      "winRate": 0.38,
+      "wins": 42,
+      "losses": 31,
+      "draws": 0,
+      "unfinished": 27,
+      "winRate": 0.42,
       "westGames": 50,
-      "westWins": 7,
-      "westWinRate": 0.14,
+      "westWins": 25,
+      "westWinRate": 0.5,
       "eastGames": 50,
-      "eastWins": 31,
-      "eastWinRate": 0.62,
-      "meanFitness": 194.5,
-      "meanDamageDealt": 2821.85,
-      "meanDamageTaken": 2417.27,
-      "meanDamageDelta": 404.57,
-      "meanSurvivalTicks": 1296.4,
+      "eastWins": 17,
+      "eastWinRate": 0.34,
+      "meanFitness": 225.39,
+      "meanDamageDealt": 2777.17,
+      "meanDamageTaken": 2703.54,
+      "meanDamageDelta": 73.64,
+      "meanSurvivalTicks": 983.8,
       "speedWinAnomalies": 0,
       "nanOobAnomalies": 0,
       "softLockAnomalies": 0
     }
   },
-  "totalTicks": 50087016,
+  "totalTicks": 91539045,
   "anomalies": {
     "nanOrOob": 0,
     "softLocks": 0
@@ -71,1137 +73,1515 @@
   "history": [
     {
       "gen": 1,
-      "meanFitness": -123.14,
-      "metric": 0.0063,
-      "genMs": 673.9
+      "meanFitness": -322.02,
+      "metric": 0.0182,
+      "genMs": 658.4
     },
     {
       "gen": 2,
-      "meanFitness": -78.95,
-      "metric": 0.025,
-      "genMs": 505.9
+      "meanFitness": -289.59,
+      "metric": 0.013,
+      "genMs": 414.3
     },
     {
       "gen": 3,
-      "meanFitness": -109.12,
-      "metric": 0.0125,
-      "genMs": 449.2
+      "meanFitness": -244.05,
+      "metric": 0.0078,
+      "genMs": 433.3
     },
     {
       "gen": 4,
-      "meanFitness": -38.39,
-      "metric": 0.0313,
-      "genMs": 473.6
+      "meanFitness": -196.89,
+      "metric": 0.0182,
+      "genMs": 449.2
     },
     {
       "gen": 5,
-      "meanFitness": 1.63,
-      "metric": 0.0563,
-      "genMs": 482.2
+      "meanFitness": -141.01,
+      "metric": 0.0156,
+      "genMs": 467.4
     },
     {
       "gen": 6,
-      "meanFitness": -26.61,
-      "metric": 0.0406,
-      "genMs": 485.8
+      "meanFitness": -115.61,
+      "metric": 0.0286,
+      "genMs": 452.3
     },
     {
       "gen": 7,
-      "meanFitness": 8.2,
-      "metric": 0.0531,
-      "genMs": 493.4
+      "meanFitness": -74.9,
+      "metric": 0.0156,
+      "genMs": 480.6
     },
     {
       "gen": 8,
-      "meanFitness": 34.96,
-      "metric": 0.0563,
-      "genMs": 504.4
+      "meanFitness": -50.64,
+      "metric": 0.0286,
+      "genMs": 484.8
     },
     {
       "gen": 9,
-      "meanFitness": 8.17,
-      "metric": 0.0531,
-      "genMs": 508.6
+      "meanFitness": -65.48,
+      "metric": 0.0313,
+      "genMs": 451
     },
     {
       "gen": 10,
-      "meanFitness": 21.25,
-      "metric": 0.05,
-      "genMs": 531.2,
-      "checkpointWinRate": 0.25,
-      "checkpointWestWR": 0.4,
+      "meanFitness": -31.85,
+      "metric": 0.0625,
+      "genMs": 487.1,
+      "checkpointWinRate": 0.05,
+      "checkpointWestWR": 0,
       "checkpointEastWR": 0.1
     },
     {
       "gen": 11,
-      "meanFitness": 53.69,
-      "metric": 0.0781,
-      "genMs": 510
+      "meanFitness": -19.66,
+      "metric": 0.0469,
+      "genMs": 497.8
     },
     {
       "gen": 12,
-      "meanFitness": 9.23,
-      "metric": 0.0625,
-      "genMs": 477
+      "meanFitness": -0.69,
+      "metric": 0.0651,
+      "genMs": 499.1
     },
     {
       "gen": 13,
-      "meanFitness": 52.64,
+      "meanFitness": 14.55,
       "metric": 0.0781,
-      "genMs": 490.4
+      "genMs": 525
     },
     {
       "gen": 14,
-      "meanFitness": 68.69,
-      "metric": 0.0719,
-      "genMs": 513.5
+      "meanFitness": 13.14,
+      "metric": 0.0833,
+      "genMs": 514.5
     },
     {
       "gen": 15,
-      "meanFitness": 45.15,
-      "metric": 0.1094,
-      "genMs": 471.8
+      "meanFitness": -2.14,
+      "metric": 0.0885,
+      "genMs": 483.2
     },
     {
       "gen": 16,
-      "meanFitness": 46.16,
-      "metric": 0.0938,
-      "genMs": 494.7
+      "meanFitness": 43.53,
+      "metric": 0.1198,
+      "genMs": 512.6
     },
     {
       "gen": 17,
-      "meanFitness": 89.77,
-      "metric": 0.125,
-      "genMs": 484.1
+      "meanFitness": 47.12,
+      "metric": 0.1198,
+      "genMs": 540.6
     },
     {
       "gen": 18,
-      "meanFitness": 23.99,
-      "metric": 0.1094,
-      "genMs": 475.3
+      "meanFitness": 45.95,
+      "metric": 0.112,
+      "genMs": 540.7
     },
     {
       "gen": 19,
-      "meanFitness": 59.71,
-      "metric": 0.1094,
-      "genMs": 494
+      "meanFitness": 55.27,
+      "metric": 0.1406,
+      "genMs": 538.3
     },
     {
       "gen": 20,
-      "meanFitness": 70.77,
-      "metric": 0.0969,
-      "genMs": 496.2,
+      "meanFitness": 48.68,
+      "metric": 0.112,
+      "genMs": 511.9,
+      "checkpointWinRate": 0.2,
+      "checkpointWestWR": 0.2,
+      "checkpointEastWR": 0.2
+    },
+    {
+      "gen": 21,
+      "meanFitness": 55.13,
+      "metric": 0.1641,
+      "genMs": 514.5
+    },
+    {
+      "gen": 22,
+      "meanFitness": 82.57,
+      "metric": 0.1432,
+      "genMs": 520.1
+    },
+    {
+      "gen": 23,
+      "meanFitness": 85.86,
+      "metric": 0.1406,
+      "genMs": 522.4
+    },
+    {
+      "gen": 24,
+      "meanFitness": 80.45,
+      "metric": 0.138,
+      "genMs": 502.5
+    },
+    {
+      "gen": 25,
+      "meanFitness": 93.65,
+      "metric": 0.1302,
+      "genMs": 512.4
+    },
+    {
+      "gen": 26,
+      "meanFitness": 94.61,
+      "metric": 0.1328,
+      "genMs": 519.1
+    },
+    {
+      "gen": 27,
+      "meanFitness": 112.89,
+      "metric": 0.2188,
+      "genMs": 520.1
+    },
+    {
+      "gen": 28,
+      "meanFitness": 128.42,
+      "metric": 0.1979,
+      "genMs": 501.9
+    },
+    {
+      "gen": 29,
+      "meanFitness": 120.5,
+      "metric": 0.1901,
+      "genMs": 527.4
+    },
+    {
+      "gen": 30,
+      "meanFitness": 134.12,
+      "metric": 0.224,
+      "genMs": 520.8,
       "checkpointWinRate": 0.35,
       "checkpointWestWR": 0.4,
       "checkpointEastWR": 0.3
     },
     {
-      "gen": 21,
-      "meanFitness": 64.49,
-      "metric": 0.1344,
-      "genMs": 503.9
-    },
-    {
-      "gen": 22,
-      "meanFitness": 72.45,
-      "metric": 0.1437,
-      "genMs": 498.9
-    },
-    {
-      "gen": 23,
-      "meanFitness": 76.36,
-      "metric": 0.0969,
-      "genMs": 499.7
-    },
-    {
-      "gen": 24,
-      "meanFitness": 51.13,
-      "metric": 0.1,
-      "genMs": 475.8
-    },
-    {
-      "gen": 25,
-      "meanFitness": 72.91,
-      "metric": 0.1031,
-      "genMs": 511.1
-    },
-    {
-      "gen": 26,
-      "meanFitness": 103.34,
-      "metric": 0.1563,
-      "genMs": 485
-    },
-    {
-      "gen": 27,
-      "meanFitness": 66.41,
-      "metric": 0.1375,
-      "genMs": 483.2
-    },
-    {
-      "gen": 28,
-      "meanFitness": 72.61,
-      "metric": 0.0719,
-      "genMs": 516
-    },
-    {
-      "gen": 29,
-      "meanFitness": 97.5,
-      "metric": 0.1687,
-      "genMs": 481
-    },
-    {
-      "gen": 30,
-      "meanFitness": 58.58,
-      "metric": 0.1219,
-      "genMs": 471.3,
-      "checkpointWinRate": 0.35,
-      "checkpointWestWR": 0.3,
-      "checkpointEastWR": 0.4
-    },
-    {
       "gen": 31,
-      "meanFitness": 66.01,
-      "metric": 0.1531,
-      "genMs": 508.8
+      "meanFitness": 122.15,
+      "metric": 0.2031,
+      "genMs": 528.7
     },
     {
       "gen": 32,
-      "meanFitness": 75.45,
-      "metric": 0.1188,
-      "genMs": 471.4
+      "meanFitness": 117.36,
+      "metric": 0.1953,
+      "genMs": 533.6
     },
     {
       "gen": 33,
-      "meanFitness": 100.76,
-      "metric": 0.175,
-      "genMs": 492.8
+      "meanFitness": 140.82,
+      "metric": 0.25,
+      "genMs": 535.1
     },
     {
       "gen": 34,
-      "meanFitness": 84.01,
-      "metric": 0.1719,
-      "genMs": 468.8
+      "meanFitness": 170.12,
+      "metric": 0.2969,
+      "genMs": 529.7
     },
     {
       "gen": 35,
-      "meanFitness": 111.5,
-      "metric": 0.175,
-      "genMs": 503.7
+      "meanFitness": 154.28,
+      "metric": 0.2682,
+      "genMs": 515.7
     },
     {
       "gen": 36,
-      "meanFitness": 90.02,
-      "metric": 0.175,
-      "genMs": 471.6
+      "meanFitness": 173.09,
+      "metric": 0.2891,
+      "genMs": 543.9
     },
     {
       "gen": 37,
-      "meanFitness": 70.15,
-      "metric": 0.1344,
-      "genMs": 485.6
+      "meanFitness": 153.38,
+      "metric": 0.2682,
+      "genMs": 544.1
     },
     {
       "gen": 38,
-      "meanFitness": 108.24,
-      "metric": 0.1719,
-      "genMs": 501.4
+      "meanFitness": 167.29,
+      "metric": 0.2865,
+      "genMs": 538.5
     },
     {
       "gen": 39,
-      "meanFitness": 49.59,
-      "metric": 0.1438,
-      "genMs": 463.9
-    },
-    {
-      "gen": 40,
-      "meanFitness": 104.91,
-      "metric": 0.1656,
-      "genMs": 523.7,
-      "checkpointWinRate": 0.25,
-      "checkpointWestWR": 0.5,
-      "checkpointEastWR": 0
-    },
-    {
-      "gen": 41,
-      "meanFitness": 133.77,
-      "metric": 0.2438,
-      "genMs": 465.5
-    },
-    {
-      "gen": 42,
-      "meanFitness": 81.47,
-      "metric": 0.1531,
-      "genMs": 492.1
-    },
-    {
-      "gen": 43,
-      "meanFitness": 77.57,
-      "metric": 0.15,
-      "genMs": 510.2
-    },
-    {
-      "gen": 44,
-      "meanFitness": 99.01,
-      "metric": 0.1594,
+      "meanFitness": 211.47,
+      "metric": 0.3594,
       "genMs": 532.5
     },
     {
-      "gen": 45,
-      "meanFitness": 68.8,
-      "metric": 0.1438,
-      "genMs": 470.8
-    },
-    {
-      "gen": 46,
-      "meanFitness": 100.93,
-      "metric": 0.175,
-      "genMs": 500.9
-    },
-    {
-      "gen": 47,
-      "meanFitness": 68.7,
-      "metric": 0.1031,
-      "genMs": 507.9
-    },
-    {
-      "gen": 48,
-      "meanFitness": 111.25,
-      "metric": 0.2,
-      "genMs": 524.5
-    },
-    {
-      "gen": 49,
-      "meanFitness": 84.41,
-      "metric": 0.1469,
-      "genMs": 506.8
-    },
-    {
-      "gen": 50,
-      "meanFitness": 108.55,
-      "metric": 0.15,
-      "genMs": 490.1,
-      "checkpointWinRate": 0.4,
-      "checkpointWestWR": 0.5,
+      "gen": 40,
+      "meanFitness": 211.03,
+      "metric": 0.375,
+      "genMs": 563,
+      "checkpointWinRate": 0.5,
+      "checkpointWestWR": 0.7,
       "checkpointEastWR": 0.3
     },
     {
+      "gen": 41,
+      "meanFitness": 162.38,
+      "metric": 0.2891,
+      "genMs": 553.2
+    },
+    {
+      "gen": 42,
+      "meanFitness": 181.31,
+      "metric": 0.3099,
+      "genMs": 562.3
+    },
+    {
+      "gen": 43,
+      "meanFitness": 173.26,
+      "metric": 0.3125,
+      "genMs": 579.1
+    },
+    {
+      "gen": 44,
+      "meanFitness": 202.71,
+      "metric": 0.3568,
+      "genMs": 587.6
+    },
+    {
+      "gen": 45,
+      "meanFitness": 215.06,
+      "metric": 0.3958,
+      "genMs": 551.6
+    },
+    {
+      "gen": 46,
+      "meanFitness": 241.71,
+      "metric": 0.4115,
+      "genMs": 559.3
+    },
+    {
+      "gen": 47,
+      "meanFitness": 163.8,
+      "metric": 0.2839,
+      "genMs": 588.4
+    },
+    {
+      "gen": 48,
+      "meanFitness": 219.7,
+      "metric": 0.388,
+      "genMs": 584.2
+    },
+    {
+      "gen": 49,
+      "meanFitness": 173.5,
+      "metric": 0.2839,
+      "genMs": 575.5
+    },
+    {
+      "gen": 50,
+      "meanFitness": 226.87,
+      "metric": 0.3776,
+      "genMs": 595.3,
+      "checkpointWinRate": 0.6,
+      "checkpointWestWR": 0.6,
+      "checkpointEastWR": 0.6
+    },
+    {
       "gen": 51,
-      "meanFitness": 53.69,
-      "metric": 0.1375,
-      "genMs": 502.1
+      "meanFitness": 240.11,
+      "metric": 0.4245,
+      "genMs": 606.5
     },
     {
       "gen": 52,
-      "meanFitness": 117.63,
-      "metric": 0.2094,
-      "genMs": 515.4
+      "meanFitness": 237.54,
+      "metric": 0.4062,
+      "genMs": 596.8
     },
     {
       "gen": 53,
-      "meanFitness": 108.26,
-      "metric": 0.1563,
-      "genMs": 512.4
+      "meanFitness": 199.65,
+      "metric": 0.3125,
+      "genMs": 589.2
     },
     {
       "gen": 54,
-      "meanFitness": 105,
-      "metric": 0.2156,
-      "genMs": 452.8
+      "meanFitness": 272.31,
+      "metric": 0.4557,
+      "genMs": 595.5
     },
     {
       "gen": 55,
-      "meanFitness": 82.18,
-      "metric": 0.1281,
-      "genMs": 507.7
+      "meanFitness": 159.6,
+      "metric": 0.263,
+      "genMs": 576.6
     },
     {
       "gen": 56,
-      "meanFitness": 128.86,
-      "metric": 0.2281,
-      "genMs": 528.6
+      "meanFitness": 280.13,
+      "metric": 0.4922,
+      "genMs": 624.4
     },
     {
       "gen": 57,
-      "meanFitness": 94.37,
-      "metric": 0.2031,
-      "genMs": 475.9
+      "meanFitness": 251.23,
+      "metric": 0.4167,
+      "genMs": 616.5
     },
     {
       "gen": 58,
-      "meanFitness": 77.23,
-      "metric": 0.1719,
-      "genMs": 500.9
+      "meanFitness": 248.87,
+      "metric": 0.4167,
+      "genMs": 590.6
     },
     {
       "gen": 59,
-      "meanFitness": 142.68,
-      "metric": 0.225,
-      "genMs": 505
+      "meanFitness": 204.93,
+      "metric": 0.3464,
+      "genMs": 611.7
     },
     {
       "gen": 60,
-      "meanFitness": 125.54,
-      "metric": 0.2625,
-      "genMs": 517.9,
-      "checkpointWinRate": 0.6,
-      "checkpointWestWR": 0.7,
+      "meanFitness": 266.79,
+      "metric": 0.4401,
+      "genMs": 654.5,
+      "checkpointWinRate": 0.5,
+      "checkpointWestWR": 0.5,
       "checkpointEastWR": 0.5
     },
     {
       "gen": 61,
-      "meanFitness": 126.75,
-      "metric": 0.2562,
-      "genMs": 487.1
+      "meanFitness": 232.33,
+      "metric": 0.4141,
+      "genMs": 625.6
     },
     {
       "gen": 62,
-      "meanFitness": 125.42,
-      "metric": 0.225,
-      "genMs": 498.9
+      "meanFitness": 273.72,
+      "metric": 0.4792,
+      "genMs": 593
     },
     {
       "gen": 63,
-      "meanFitness": 123.43,
-      "metric": 0.2875,
-      "genMs": 476.6
+      "meanFitness": 258.63,
+      "metric": 0.4375,
+      "genMs": 595.1
     },
     {
       "gen": 64,
-      "meanFitness": 134.55,
-      "metric": 0.2656,
-      "genMs": 516.5
+      "meanFitness": 233.14,
+      "metric": 0.4297,
+      "genMs": 615.3
     },
     {
       "gen": 65,
-      "meanFitness": 144.71,
-      "metric": 0.2687,
-      "genMs": 510
+      "meanFitness": 193.64,
+      "metric": 0.3307,
+      "genMs": 622.7
     },
     {
       "gen": 66,
-      "meanFitness": 113.6,
-      "metric": 0.2719,
-      "genMs": 462.5
+      "meanFitness": 285.32,
+      "metric": 0.5026,
+      "genMs": 635.9
     },
     {
       "gen": 67,
-      "meanFitness": 117.44,
-      "metric": 0.2031,
-      "genMs": 498.1
+      "meanFitness": 209.49,
+      "metric": 0.3932,
+      "genMs": 600.4
     },
     {
       "gen": 68,
-      "meanFitness": 143.36,
-      "metric": 0.2687,
-      "genMs": 511.8
+      "meanFitness": 293.19,
+      "metric": 0.5417,
+      "genMs": 602.4
     },
     {
       "gen": 69,
-      "meanFitness": 138.77,
-      "metric": 0.3156,
-      "genMs": 485.6
+      "meanFitness": 291.53,
+      "metric": 0.5365,
+      "genMs": 585
     },
     {
       "gen": 70,
-      "meanFitness": 164.52,
-      "metric": 0.3312,
-      "genMs": 492.8,
+      "meanFitness": 301.97,
+      "metric": 0.5391,
+      "genMs": 575.2,
       "checkpointWinRate": 0.6,
-      "checkpointWestWR": 0.7,
-      "checkpointEastWR": 0.5
+      "checkpointWestWR": 0.5,
+      "checkpointEastWR": 0.7
     },
     {
       "gen": 71,
-      "meanFitness": 157.54,
-      "metric": 0.2781,
-      "genMs": 497.2
+      "meanFitness": 243.74,
+      "metric": 0.4531,
+      "genMs": 583.8
     },
     {
       "gen": 72,
-      "meanFitness": 129.06,
-      "metric": 0.25,
-      "genMs": 523.4
+      "meanFitness": 269.39,
+      "metric": 0.487,
+      "genMs": 613.4
     },
     {
       "gen": 73,
-      "meanFitness": 149.53,
-      "metric": 0.3062,
-      "genMs": 501.4
+      "meanFitness": 235.66,
+      "metric": 0.3958,
+      "genMs": 600.2
     },
     {
       "gen": 74,
-      "meanFitness": 156.34,
-      "metric": 0.2875,
-      "genMs": 523.2
+      "meanFitness": 295.47,
+      "metric": 0.5052,
+      "genMs": 571.3
     },
     {
       "gen": 75,
-      "meanFitness": 127.54,
-      "metric": 0.2813,
-      "genMs": 485.9
+      "meanFitness": 292.85,
+      "metric": 0.513,
+      "genMs": 580.5
     },
     {
       "gen": 76,
-      "meanFitness": 158.44,
-      "metric": 0.3,
-      "genMs": 528.9
+      "meanFitness": 267.77,
+      "metric": 0.4661,
+      "genMs": 612.1
     },
     {
       "gen": 77,
-      "meanFitness": 202.12,
-      "metric": 0.4,
-      "genMs": 486.5
+      "meanFitness": 272.86,
+      "metric": 0.5,
+      "genMs": 605.5
     },
     {
       "gen": 78,
-      "meanFitness": 139.22,
-      "metric": 0.3125,
-      "genMs": 475.3
+      "meanFitness": 345.35,
+      "metric": 0.6172,
+      "genMs": 587.8
     },
     {
       "gen": 79,
-      "meanFitness": 190.95,
-      "metric": 0.3875,
-      "genMs": 485.9
+      "meanFitness": 292.47,
+      "metric": 0.5339,
+      "genMs": 541.5
     },
     {
       "gen": 80,
-      "meanFitness": 195.89,
-      "metric": 0.3844,
-      "genMs": 542.8,
+      "meanFitness": 309.45,
+      "metric": 0.5443,
+      "genMs": 602.2,
       "checkpointWinRate": 0.6,
-      "checkpointWestWR": 0.7,
-      "checkpointEastWR": 0.5
+      "checkpointWestWR": 0.6,
+      "checkpointEastWR": 0.6
     },
     {
       "gen": 81,
-      "meanFitness": 149.13,
-      "metric": 0.3813,
-      "genMs": 502.5
+      "meanFitness": 308.23,
+      "metric": 0.5156,
+      "genMs": 545
     },
     {
       "gen": 82,
-      "meanFitness": 166.7,
-      "metric": 0.3688,
-      "genMs": 496.8
+      "meanFitness": 300.57,
+      "metric": 0.474,
+      "genMs": 662
     },
     {
       "gen": 83,
-      "meanFitness": 205.67,
-      "metric": 0.3813,
-      "genMs": 507.8
+      "meanFitness": 289.22,
+      "metric": 0.5313,
+      "genMs": 587.8
     },
     {
       "gen": 84,
-      "meanFitness": 174.5,
-      "metric": 0.35,
-      "genMs": 519.2
+      "meanFitness": 322.43,
+      "metric": 0.5573,
+      "genMs": 571.3
     },
     {
       "gen": 85,
-      "meanFitness": 117.45,
-      "metric": 0.2438,
-      "genMs": 532.6
+      "meanFitness": 291.92,
+      "metric": 0.5313,
+      "genMs": 583.9
     },
     {
       "gen": 86,
-      "meanFitness": 212.34,
-      "metric": 0.4125,
-      "genMs": 506.3
+      "meanFitness": 331.32,
+      "metric": 0.5807,
+      "genMs": 571.2
     },
     {
       "gen": 87,
-      "meanFitness": 163.15,
-      "metric": 0.4156,
-      "genMs": 492.7
+      "meanFitness": 357.36,
+      "metric": 0.6458,
+      "genMs": 562.7
     },
     {
       "gen": 88,
-      "meanFitness": 198.25,
-      "metric": 0.3781,
-      "genMs": 530.4
+      "meanFitness": 336.69,
+      "metric": 0.5833,
+      "genMs": 588.4
     },
     {
       "gen": 89,
-      "meanFitness": 239.02,
-      "metric": 0.4781,
-      "genMs": 505.9
+      "meanFitness": 281.34,
+      "metric": 0.5104,
+      "genMs": 546.3
     },
     {
       "gen": 90,
-      "meanFitness": 189.65,
-      "metric": 0.4188,
-      "genMs": 467,
-      "checkpointWinRate": 0.7,
-      "checkpointWestWR": 0.5,
-      "checkpointEastWR": 0.9
+      "meanFitness": 329.51,
+      "metric": 0.5651,
+      "genMs": 564.6,
+      "checkpointWinRate": 0.8,
+      "checkpointWestWR": 0.9,
+      "checkpointEastWR": 0.7
     },
     {
       "gen": 91,
-      "meanFitness": 167.65,
-      "metric": 0.3344,
-      "genMs": 517.2
+      "meanFitness": 281.48,
+      "metric": 0.5,
+      "genMs": 612.3
     },
     {
       "gen": 92,
-      "meanFitness": 211.21,
-      "metric": 0.45,
-      "genMs": 486
+      "meanFitness": 314.77,
+      "metric": 0.5781,
+      "genMs": 520.9
     },
     {
       "gen": 93,
-      "meanFitness": 172.02,
-      "metric": 0.45,
-      "genMs": 484.1
+      "meanFitness": 307.1,
+      "metric": 0.5521,
+      "genMs": 533.5
     },
     {
       "gen": 94,
-      "meanFitness": 207.16,
-      "metric": 0.4531,
-      "genMs": 481.4
+      "meanFitness": 338.96,
+      "metric": 0.6276,
+      "genMs": 524.2
     },
     {
       "gen": 95,
-      "meanFitness": 225.89,
-      "metric": 0.4313,
-      "genMs": 500.5
+      "meanFitness": 302.24,
+      "metric": 0.5547,
+      "genMs": 518.9
     },
     {
       "gen": 96,
-      "meanFitness": 256.95,
-      "metric": 0.5313,
-      "genMs": 510.2
+      "meanFitness": 363.91,
+      "metric": 0.6615,
+      "genMs": 538.4
     },
     {
       "gen": 97,
-      "meanFitness": 227.52,
-      "metric": 0.5187,
-      "genMs": 511
+      "meanFitness": 331.59,
+      "metric": 0.6198,
+      "genMs": 599
     },
     {
       "gen": 98,
-      "meanFitness": 243.58,
-      "metric": 0.5406,
-      "genMs": 454.7
+      "meanFitness": 364.51,
+      "metric": 0.6719,
+      "genMs": 509.1
     },
     {
       "gen": 99,
-      "meanFitness": 200.19,
-      "metric": 0.5125,
-      "genMs": 538.6
+      "meanFitness": 347.71,
+      "metric": 0.6276,
+      "genMs": 549.9
     },
     {
       "gen": 100,
-      "meanFitness": 237.02,
-      "metric": 0.5156,
-      "genMs": 554.9,
+      "meanFitness": 332.17,
+      "metric": 0.6068,
+      "genMs": 582.7,
+      "checkpointWinRate": 0.8,
+      "checkpointWestWR": 0.9,
+      "checkpointEastWR": 0.7
+    },
+    {
+      "gen": 101,
+      "meanFitness": 303.16,
+      "metric": 0.5729,
+      "genMs": 548.5
+    },
+    {
+      "gen": 102,
+      "meanFitness": 371.5,
+      "metric": 0.6667,
+      "genMs": 596.4
+    },
+    {
+      "gen": 103,
+      "meanFitness": 283.44,
+      "metric": 0.5443,
+      "genMs": 556.7
+    },
+    {
+      "gen": 104,
+      "meanFitness": 329.9,
+      "metric": 0.6276,
+      "genMs": 518.1
+    },
+    {
+      "gen": 105,
+      "meanFitness": 371.09,
+      "metric": 0.7083,
+      "genMs": 517.8
+    },
+    {
+      "gen": 106,
+      "meanFitness": 392.66,
+      "metric": 0.7422,
+      "genMs": 511.4
+    },
+    {
+      "gen": 107,
+      "meanFitness": 311.67,
+      "metric": 0.6276,
+      "genMs": 538.4
+    },
+    {
+      "gen": 108,
+      "meanFitness": 380.3,
+      "metric": 0.7396,
+      "genMs": 548.3
+    },
+    {
+      "gen": 109,
+      "meanFitness": 326.03,
+      "metric": 0.6641,
+      "genMs": 462
+    },
+    {
+      "gen": 110,
+      "meanFitness": 350.19,
+      "metric": 0.6667,
+      "genMs": 536.2,
+      "checkpointWinRate": 0.8,
+      "checkpointWestWR": 0.7,
+      "checkpointEastWR": 0.9
+    },
+    {
+      "gen": 111,
+      "meanFitness": 394.69,
+      "metric": 0.7734,
+      "genMs": 496.3
+    },
+    {
+      "gen": 112,
+      "meanFitness": 387.58,
+      "metric": 0.7578,
+      "genMs": 529.2
+    },
+    {
+      "gen": 113,
+      "meanFitness": 336.72,
+      "metric": 0.6771,
+      "genMs": 512.5
+    },
+    {
+      "gen": 114,
+      "meanFitness": 357.3,
+      "metric": 0.6745,
+      "genMs": 541.7
+    },
+    {
+      "gen": 115,
+      "meanFitness": 280.2,
+      "metric": 0.5208,
+      "genMs": 530.1
+    },
+    {
+      "gen": 116,
+      "meanFitness": 378.69,
+      "metric": 0.7083,
+      "genMs": 540.6
+    },
+    {
+      "gen": 117,
+      "meanFitness": 371.67,
+      "metric": 0.7031,
+      "genMs": 536.8
+    },
+    {
+      "gen": 118,
+      "meanFitness": 388.93,
+      "metric": 0.7318,
+      "genMs": 487.7
+    },
+    {
+      "gen": 119,
+      "meanFitness": 327.97,
+      "metric": 0.6276,
+      "genMs": 463.7
+    },
+    {
+      "gen": 120,
+      "meanFitness": 369.25,
+      "metric": 0.7057,
+      "genMs": 521.6,
+      "checkpointWinRate": 0.85,
+      "checkpointWestWR": 0.7,
+      "checkpointEastWR": 1
+    },
+    {
+      "gen": 121,
+      "meanFitness": 355.28,
+      "metric": 0.6771,
+      "genMs": 495.9
+    },
+    {
+      "gen": 122,
+      "meanFitness": 369.52,
+      "metric": 0.6953,
+      "genMs": 456.9
+    },
+    {
+      "gen": 123,
+      "meanFitness": 377.23,
+      "metric": 0.7214,
+      "genMs": 524.1
+    },
+    {
+      "gen": 124,
+      "meanFitness": 351.14,
+      "metric": 0.6719,
+      "genMs": 516.2
+    },
+    {
+      "gen": 125,
+      "meanFitness": 353.53,
+      "metric": 0.7083,
+      "genMs": 535.4
+    },
+    {
+      "gen": 126,
+      "meanFitness": 411.28,
+      "metric": 0.8047,
+      "genMs": 468.1
+    },
+    {
+      "gen": 127,
+      "meanFitness": 364.73,
+      "metric": 0.737,
+      "genMs": 433.1
+    },
+    {
+      "gen": 128,
+      "meanFitness": 398.26,
+      "metric": 0.7656,
+      "genMs": 483
+    },
+    {
+      "gen": 129,
+      "meanFitness": 398.77,
+      "metric": 0.7656,
+      "genMs": 530.5
+    },
+    {
+      "gen": 130,
+      "meanFitness": 399.65,
+      "metric": 0.7448,
+      "genMs": 529.6,
+      "checkpointWinRate": 0.85,
+      "checkpointWestWR": 0.8,
+      "checkpointEastWR": 0.9
+    },
+    {
+      "gen": 131,
+      "meanFitness": 342.19,
+      "metric": 0.6719,
+      "genMs": 548.5
+    },
+    {
+      "gen": 132,
+      "meanFitness": 312.82,
+      "metric": 0.612,
+      "genMs": 485.3
+    },
+    {
+      "gen": 133,
+      "meanFitness": 352.01,
+      "metric": 0.6979,
+      "genMs": 474.2
+    },
+    {
+      "gen": 134,
+      "meanFitness": 407.07,
+      "metric": 0.7656,
+      "genMs": 507.3
+    },
+    {
+      "gen": 135,
+      "meanFitness": 404.83,
+      "metric": 0.7656,
+      "genMs": 503
+    },
+    {
+      "gen": 136,
+      "meanFitness": 339.67,
+      "metric": 0.6484,
+      "genMs": 496.8
+    },
+    {
+      "gen": 137,
+      "meanFitness": 383.49,
+      "metric": 0.7604,
+      "genMs": 437.1
+    },
+    {
+      "gen": 138,
+      "meanFitness": 418.39,
+      "metric": 0.7995,
+      "genMs": 454.2
+    },
+    {
+      "gen": 139,
+      "meanFitness": 381.28,
+      "metric": 0.7656,
+      "genMs": 424.1
+    },
+    {
+      "gen": 140,
+      "meanFitness": 391.26,
+      "metric": 0.7734,
+      "genMs": 464.5,
+      "checkpointWinRate": 0.9,
+      "checkpointWestWR": 0.9,
+      "checkpointEastWR": 0.9
+    },
+    {
+      "gen": 141,
+      "meanFitness": 435.93,
+      "metric": 0.8333,
+      "genMs": 386.1
+    },
+    {
+      "gen": 142,
+      "meanFitness": 430.18,
+      "metric": 0.8307,
+      "genMs": 492.9
+    },
+    {
+      "gen": 143,
+      "meanFitness": 397.97,
+      "metric": 0.7995,
+      "genMs": 434.7
+    },
+    {
+      "gen": 144,
+      "meanFitness": 359.29,
+      "metric": 0.7005,
+      "genMs": 444.1
+    },
+    {
+      "gen": 145,
+      "meanFitness": 397.23,
+      "metric": 0.8151,
+      "genMs": 475.7
+    },
+    {
+      "gen": 146,
+      "meanFitness": 424.58,
+      "metric": 0.8333,
+      "genMs": 379.5
+    },
+    {
+      "gen": 147,
+      "meanFitness": 433.59,
+      "metric": 0.8542,
+      "genMs": 459
+    },
+    {
+      "gen": 148,
+      "meanFitness": 389.99,
+      "metric": 0.7839,
+      "genMs": 510.2
+    },
+    {
+      "gen": 149,
+      "meanFitness": 392.24,
+      "metric": 0.7995,
+      "genMs": 463.4
+    },
+    {
+      "gen": 150,
+      "meanFitness": 423.96,
+      "metric": 0.8203,
+      "genMs": 432.5,
       "checkpointWinRate": 0.9,
       "checkpointWestWR": 0.8,
       "checkpointEastWR": 1
     },
     {
-      "gen": 101,
-      "meanFitness": 255.36,
-      "metric": 0.5563,
-      "genMs": 548.7
-    },
-    {
-      "gen": 102,
-      "meanFitness": 241.53,
-      "metric": 0.5906,
-      "genMs": 505.2
-    },
-    {
-      "gen": 103,
-      "meanFitness": 200.63,
-      "metric": 0.4813,
-      "genMs": 530.6
-    },
-    {
-      "gen": 104,
-      "meanFitness": 208.83,
-      "metric": 0.4125,
-      "genMs": 616.4
-    },
-    {
-      "gen": 105,
-      "meanFitness": 203.97,
-      "metric": 0.525,
-      "genMs": 526.1
-    },
-    {
-      "gen": 106,
-      "meanFitness": 240.37,
-      "metric": 0.5406,
-      "genMs": 488.7
-    },
-    {
-      "gen": 107,
-      "meanFitness": 208.81,
-      "metric": 0.4438,
-      "genMs": 542.7
-    },
-    {
-      "gen": 108,
-      "meanFitness": 200.8,
-      "metric": 0.4156,
-      "genMs": 518.9
-    },
-    {
-      "gen": 109,
-      "meanFitness": 221.15,
-      "metric": 0.5437,
-      "genMs": 449.8
-    },
-    {
-      "gen": 110,
-      "meanFitness": 265.23,
-      "metric": 0.5656,
-      "genMs": 451.9,
-      "checkpointWinRate": 0.75,
-      "checkpointWestWR": 0.8,
-      "checkpointEastWR": 0.7
-    },
-    {
-      "gen": 111,
-      "meanFitness": 189.64,
-      "metric": 0.5094,
-      "genMs": 463
-    },
-    {
-      "gen": 112,
-      "meanFitness": 225.18,
-      "metric": 0.4469,
-      "genMs": 488.9
-    },
-    {
-      "gen": 113,
-      "meanFitness": 242.71,
-      "metric": 0.5219,
-      "genMs": 465.6
-    },
-    {
-      "gen": 114,
-      "meanFitness": 199.45,
-      "metric": 0.4844,
-      "genMs": 437.7
-    },
-    {
-      "gen": 115,
-      "meanFitness": 227.99,
-      "metric": 0.5188,
-      "genMs": 462.6
-    },
-    {
-      "gen": 116,
-      "meanFitness": 264.12,
-      "metric": 0.5281,
-      "genMs": 490
-    },
-    {
-      "gen": 117,
-      "meanFitness": 213.79,
-      "metric": 0.5531,
-      "genMs": 440.3
-    },
-    {
-      "gen": 118,
-      "meanFitness": 273.65,
-      "metric": 0.6094,
-      "genMs": 461.2
-    },
-    {
-      "gen": 119,
-      "meanFitness": 261.27,
-      "metric": 0.5469,
-      "genMs": 458.4
-    },
-    {
-      "gen": 120,
-      "meanFitness": 242.48,
-      "metric": 0.5,
-      "genMs": 515.9,
-      "checkpointWinRate": 0.7,
-      "checkpointWestWR": 0.8,
-      "checkpointEastWR": 0.6
-    },
-    {
-      "gen": 121,
-      "meanFitness": 252.28,
-      "metric": 0.5656,
-      "genMs": 432.3
-    },
-    {
-      "gen": 122,
-      "meanFitness": 264.77,
-      "metric": 0.5719,
-      "genMs": 446.3
-    },
-    {
-      "gen": 123,
-      "meanFitness": 232.15,
-      "metric": 0.5969,
-      "genMs": 419.7
-    },
-    {
-      "gen": 124,
-      "meanFitness": 270.45,
-      "metric": 0.5469,
-      "genMs": 512.4
-    },
-    {
-      "gen": 125,
-      "meanFitness": 255.95,
-      "metric": 0.5406,
-      "genMs": 482
-    },
-    {
-      "gen": 126,
-      "meanFitness": 197.79,
-      "metric": 0.4469,
-      "genMs": 465.9
-    },
-    {
-      "gen": 127,
-      "meanFitness": 245.04,
-      "metric": 0.6,
-      "genMs": 428.1
-    },
-    {
-      "gen": 128,
-      "meanFitness": 282.1,
-      "metric": 0.5687,
-      "genMs": 495.2
-    },
-    {
-      "gen": 129,
-      "meanFitness": 219.15,
-      "metric": 0.5844,
-      "genMs": 429.8
-    },
-    {
-      "gen": 130,
-      "meanFitness": 235.95,
-      "metric": 0.5062,
-      "genMs": 504.7,
-      "checkpointWinRate": 0.75,
-      "checkpointWestWR": 0.8,
-      "checkpointEastWR": 0.7
-    },
-    {
-      "gen": 131,
-      "meanFitness": 267.61,
-      "metric": 0.6156,
-      "genMs": 435.4
-    },
-    {
-      "gen": 132,
-      "meanFitness": 272.56,
-      "metric": 0.5812,
-      "genMs": 469.9
-    },
-    {
-      "gen": 133,
-      "meanFitness": 254.63,
-      "metric": 0.5875,
-      "genMs": 454.6
-    },
-    {
-      "gen": 134,
-      "meanFitness": 247.23,
-      "metric": 0.475,
-      "genMs": 485.8
-    },
-    {
-      "gen": 135,
-      "meanFitness": 269.29,
-      "metric": 0.6531,
-      "genMs": 432
-    },
-    {
-      "gen": 136,
-      "meanFitness": 265.62,
-      "metric": 0.5281,
-      "genMs": 503.2
-    },
-    {
-      "gen": 137,
-      "meanFitness": 276.62,
-      "metric": 0.5813,
-      "genMs": 445.1
-    },
-    {
-      "gen": 138,
-      "meanFitness": 273.81,
-      "metric": 0.6531,
-      "genMs": 414.6
-    },
-    {
-      "gen": 139,
-      "meanFitness": 290.47,
-      "metric": 0.6875,
-      "genMs": 430
-    },
-    {
-      "gen": 140,
-      "meanFitness": 274.34,
-      "metric": 0.575,
-      "genMs": 465,
-      "checkpointWinRate": 0.9,
-      "checkpointWestWR": 1,
-      "checkpointEastWR": 0.8
-    },
-    {
-      "gen": 141,
-      "meanFitness": 277.24,
-      "metric": 0.7031,
-      "genMs": 420.2
-    },
-    {
-      "gen": 142,
-      "meanFitness": 314.13,
-      "metric": 0.7094,
-      "genMs": 440.3
-    },
-    {
-      "gen": 143,
-      "meanFitness": 245.47,
-      "metric": 0.5344,
-      "genMs": 456.4
-    },
-    {
-      "gen": 144,
-      "meanFitness": 253.05,
-      "metric": 0.5125,
-      "genMs": 480.5
-    },
-    {
-      "gen": 145,
-      "meanFitness": 240.45,
-      "metric": 0.5906,
-      "genMs": 446.6
-    },
-    {
-      "gen": 146,
-      "meanFitness": 282.93,
-      "metric": 0.6094,
-      "genMs": 439.5
-    },
-    {
-      "gen": 147,
-      "meanFitness": 258.98,
-      "metric": 0.6375,
-      "genMs": 409
-    },
-    {
-      "gen": 148,
-      "meanFitness": 274.59,
-      "metric": 0.575,
-      "genMs": 472.8
-    },
-    {
-      "gen": 149,
-      "meanFitness": 302.74,
-      "metric": 0.6375,
-      "genMs": 465.4
-    },
-    {
-      "gen": 150,
-      "meanFitness": 294.87,
-      "metric": 0.7656,
-      "genMs": 432.8,
-      "checkpointWinRate": 0.75,
-      "checkpointWestWR": 0.8,
-      "checkpointEastWR": 0.7
-    },
-    {
       "gen": 151,
-      "meanFitness": 297.66,
-      "metric": 0.7,
-      "genMs": 459.8
+      "meanFitness": 405.48,
+      "metric": 0.8047,
+      "genMs": 388.2
     },
     {
       "gen": 152,
-      "meanFitness": 290.69,
-      "metric": 0.6344,
-      "genMs": 481.1
+      "meanFitness": 415.13,
+      "metric": 0.8047,
+      "genMs": 481
     },
     {
       "gen": 153,
-      "meanFitness": 305.09,
-      "metric": 0.7344,
-      "genMs": 420.6
+      "meanFitness": 448.33,
+      "metric": 0.8776,
+      "genMs": 407.1
     },
     {
       "gen": 154,
-      "meanFitness": 304.08,
-      "metric": 0.7094,
-      "genMs": 425.7
+      "meanFitness": 457.57,
+      "metric": 0.8802,
+      "genMs": 412.9
     },
     {
       "gen": 155,
-      "meanFitness": 289.32,
-      "metric": 0.6344,
-      "genMs": 440.4
+      "meanFitness": 412.14,
+      "metric": 0.8229,
+      "genMs": 432.9
     },
     {
       "gen": 156,
-      "meanFitness": 259.85,
-      "metric": 0.5812,
-      "genMs": 482.8
+      "meanFitness": 420.71,
+      "metric": 0.8333,
+      "genMs": 433.6
     },
     {
       "gen": 157,
-      "meanFitness": 303.58,
-      "metric": 0.7031,
-      "genMs": 440.6
+      "meanFitness": 409.02,
+      "metric": 0.8385,
+      "genMs": 451.3
     },
     {
       "gen": 158,
-      "meanFitness": 216.27,
-      "metric": 0.4344,
-      "genMs": 522.8
+      "meanFitness": 440.32,
+      "metric": 0.8542,
+      "genMs": 411.8
     },
     {
       "gen": 159,
-      "meanFitness": 275.41,
-      "metric": 0.6969,
-      "genMs": 416.4
+      "meanFitness": 440.28,
+      "metric": 0.8568,
+      "genMs": 457.9
     },
     {
       "gen": 160,
-      "meanFitness": 267.82,
-      "metric": 0.5719,
-      "genMs": 466.5,
-      "checkpointWinRate": 0.8,
+      "meanFitness": 415.13,
+      "metric": 0.8333,
+      "genMs": 445.2,
+      "checkpointWinRate": 0.95,
       "checkpointWestWR": 0.9,
-      "checkpointEastWR": 0.7
+      "checkpointEastWR": 1
     },
     {
       "gen": 161,
-      "meanFitness": 276.83,
-      "metric": 0.5812,
-      "genMs": 441.4
+      "meanFitness": 377.29,
+      "metric": 0.7396,
+      "genMs": 472.8
     },
     {
       "gen": 162,
-      "meanFitness": 286.98,
-      "metric": 0.7031,
-      "genMs": 445.6
+      "meanFitness": 458.62,
+      "metric": 0.8802,
+      "genMs": 429.4
     },
     {
       "gen": 163,
-      "meanFitness": 273.89,
-      "metric": 0.6281,
-      "genMs": 405.2
+      "meanFitness": 432.87,
+      "metric": 0.8958,
+      "genMs": 396
     },
     {
       "gen": 164,
-      "meanFitness": 266.88,
-      "metric": 0.6125,
-      "genMs": 474.5
+      "meanFitness": 423.4,
+      "metric": 0.8333,
+      "genMs": 401.2
     },
     {
       "gen": 165,
-      "meanFitness": 268.66,
-      "metric": 0.6625,
-      "genMs": 429.2
+      "meanFitness": 435.18,
+      "metric": 0.8464,
+      "genMs": 418.1
     },
     {
       "gen": 166,
-      "meanFitness": 314.17,
-      "metric": 0.7469,
-      "genMs": 397.4
+      "meanFitness": 475.83,
+      "metric": 0.9271,
+      "genMs": 363.5
     },
     {
       "gen": 167,
-      "meanFitness": 297.72,
-      "metric": 0.675,
-      "genMs": 424.7
+      "meanFitness": 410.94,
+      "metric": 0.8307,
+      "genMs": 392.1
     },
     {
       "gen": 168,
-      "meanFitness": 271.22,
-      "metric": 0.5781,
-      "genMs": 484.4
+      "meanFitness": 429.78,
+      "metric": 0.8646,
+      "genMs": 436.2
     },
     {
       "gen": 169,
-      "meanFitness": 303.08,
-      "metric": 0.7188,
-      "genMs": 371.1
+      "meanFitness": 435.74,
+      "metric": 0.8828,
+      "genMs": 402
     },
     {
       "gen": 170,
-      "meanFitness": 302.61,
-      "metric": 0.6625,
-      "genMs": 412.1,
-      "checkpointWinRate": 0.8,
-      "checkpointWestWR": 0.9,
-      "checkpointEastWR": 0.7
+      "meanFitness": 430,
+      "metric": 0.8255,
+      "genMs": 486.3,
+      "checkpointWinRate": 1,
+      "checkpointWestWR": 1,
+      "checkpointEastWR": 1
     },
     {
       "gen": 171,
-      "meanFitness": 262.23,
-      "metric": 0.7063,
-      "genMs": 378.7
+      "meanFitness": 471.73,
+      "metric": 0.9349,
+      "genMs": 425.9
     },
     {
       "gen": 172,
-      "meanFitness": 274.84,
-      "metric": 0.65,
-      "genMs": 458.4
+      "meanFitness": 429.66,
+      "metric": 0.8568,
+      "genMs": 366.3
     },
     {
       "gen": 173,
-      "meanFitness": 296.8,
-      "metric": 0.6594,
-      "genMs": 463.1
+      "meanFitness": 441.64,
+      "metric": 0.8906,
+      "genMs": 372.4
     },
     {
       "gen": 174,
-      "meanFitness": 292.27,
-      "metric": 0.6875,
-      "genMs": 424.1
+      "meanFitness": 465.69,
+      "metric": 0.9063,
+      "genMs": 418
     },
     {
       "gen": 175,
-      "meanFitness": 284.72,
-      "metric": 0.6531,
-      "genMs": 437
+      "meanFitness": 411.86,
+      "metric": 0.8359,
+      "genMs": 434.5
     },
     {
       "gen": 176,
-      "meanFitness": 271.31,
-      "metric": 0.575,
-      "genMs": 494.5
+      "meanFitness": 444.62,
+      "metric": 0.9089,
+      "genMs": 432.1
     },
     {
       "gen": 177,
-      "meanFitness": 261.07,
-      "metric": 0.6844,
-      "genMs": 397.1
+      "meanFitness": 451.35,
+      "metric": 0.888,
+      "genMs": 408.9
     },
     {
       "gen": 178,
-      "meanFitness": 300.77,
-      "metric": 0.7188,
-      "genMs": 440.5
+      "meanFitness": 452.72,
+      "metric": 0.8646,
+      "genMs": 370
     },
     {
       "gen": 179,
-      "meanFitness": 271,
-      "metric": 0.5875,
-      "genMs": 446.5
+      "meanFitness": 428.26,
+      "metric": 0.875,
+      "genMs": 456.9
     },
     {
       "gen": 180,
-      "meanFitness": 307.33,
-      "metric": 0.6812,
-      "genMs": 433.9,
+      "meanFitness": 432.97,
+      "metric": 0.8828,
+      "genMs": 436.5,
+      "checkpointWinRate": 0.95,
+      "checkpointWestWR": 0.9,
+      "checkpointEastWR": 1
+    },
+    {
+      "gen": 181,
+      "meanFitness": 406.17,
+      "metric": 0.8021,
+      "genMs": 433
+    },
+    {
+      "gen": 182,
+      "meanFitness": 455.67,
+      "metric": 0.8828,
+      "genMs": 396.1
+    },
+    {
+      "gen": 183,
+      "meanFitness": 463.44,
+      "metric": 0.9115,
+      "genMs": 373
+    },
+    {
+      "gen": 184,
+      "meanFitness": 405.02,
+      "metric": 0.8125,
+      "genMs": 393.3
+    },
+    {
+      "gen": 185,
+      "meanFitness": 432.54,
+      "metric": 0.862,
+      "genMs": 383.2
+    },
+    {
+      "gen": 186,
+      "meanFitness": 478.6,
+      "metric": 0.9349,
+      "genMs": 370.9
+    },
+    {
+      "gen": 187,
+      "meanFitness": 412.31,
+      "metric": 0.8203,
+      "genMs": 369.3
+    },
+    {
+      "gen": 188,
+      "meanFitness": 422.89,
+      "metric": 0.8333,
+      "genMs": 426.2
+    },
+    {
+      "gen": 189,
+      "meanFitness": 450.58,
+      "metric": 0.888,
+      "genMs": 341.7
+    },
+    {
+      "gen": 190,
+      "meanFitness": 453.43,
+      "metric": 0.8594,
+      "genMs": 401.9,
+      "checkpointWinRate": 0.95,
+      "checkpointWestWR": 0.9,
+      "checkpointEastWR": 1
+    },
+    {
+      "gen": 191,
+      "meanFitness": 411.63,
+      "metric": 0.8307,
+      "genMs": 491.8
+    },
+    {
+      "gen": 192,
+      "meanFitness": 468.79,
+      "metric": 0.9245,
+      "genMs": 413.3
+    },
+    {
+      "gen": 193,
+      "meanFitness": 407.48,
+      "metric": 0.8125,
+      "genMs": 415.2
+    },
+    {
+      "gen": 194,
+      "meanFitness": 474.96,
+      "metric": 0.9245,
+      "genMs": 315.6
+    },
+    {
+      "gen": 195,
+      "meanFitness": 459.58,
+      "metric": 0.8932,
+      "genMs": 462
+    },
+    {
+      "gen": 196,
+      "meanFitness": 457.6,
+      "metric": 0.9089,
+      "genMs": 442.8
+    },
+    {
+      "gen": 197,
+      "meanFitness": 408.46,
+      "metric": 0.8099,
+      "genMs": 464.9
+    },
+    {
+      "gen": 198,
+      "meanFitness": 476.16,
+      "metric": 0.9401,
+      "genMs": 383.2
+    },
+    {
+      "gen": 199,
+      "meanFitness": 394.32,
+      "metric": 0.7682,
+      "genMs": 355.6
+    },
+    {
+      "gen": 200,
+      "meanFitness": 434.35,
+      "metric": 0.8568,
+      "genMs": 416.7,
       "checkpointWinRate": 0.95,
       "checkpointWestWR": 1,
       "checkpointEastWR": 0.9
+    },
+    {
+      "gen": 201,
+      "meanFitness": 435.52,
+      "metric": 0.8411,
+      "genMs": 386
+    },
+    {
+      "gen": 202,
+      "meanFitness": 468.94,
+      "metric": 0.9089,
+      "genMs": 358.9
+    },
+    {
+      "gen": 203,
+      "meanFitness": 425.41,
+      "metric": 0.8672,
+      "genMs": 394.5
+    },
+    {
+      "gen": 204,
+      "meanFitness": 469.11,
+      "metric": 0.9349,
+      "genMs": 382.6
+    },
+    {
+      "gen": 205,
+      "meanFitness": 428.93,
+      "metric": 0.8594,
+      "genMs": 443
+    },
+    {
+      "gen": 206,
+      "meanFitness": 420.51,
+      "metric": 0.7995,
+      "genMs": 424.1
+    },
+    {
+      "gen": 207,
+      "meanFitness": 446.77,
+      "metric": 0.888,
+      "genMs": 415.2
+    },
+    {
+      "gen": 208,
+      "meanFitness": 458.53,
+      "metric": 0.9089,
+      "genMs": 409.2
+    },
+    {
+      "gen": 209,
+      "meanFitness": 434.96,
+      "metric": 0.8854,
+      "genMs": 415.8
+    },
+    {
+      "gen": 210,
+      "meanFitness": 444.43,
+      "metric": 0.8594,
+      "genMs": 451.6,
+      "checkpointWinRate": 0.95,
+      "checkpointWestWR": 0.9,
+      "checkpointEastWR": 1
+    },
+    {
+      "gen": 211,
+      "meanFitness": 400.3,
+      "metric": 0.8177,
+      "genMs": 396.1
+    },
+    {
+      "gen": 212,
+      "meanFitness": 454.88,
+      "metric": 0.9089,
+      "genMs": 440.2
+    },
+    {
+      "gen": 213,
+      "meanFitness": 425.23,
+      "metric": 0.8073,
+      "genMs": 438
+    },
+    {
+      "gen": 214,
+      "meanFitness": 487.38,
+      "metric": 0.9557,
+      "genMs": 349.7
+    },
+    {
+      "gen": 215,
+      "meanFitness": 440.63,
+      "metric": 0.8932,
+      "genMs": 406.4
+    },
+    {
+      "gen": 216,
+      "meanFitness": 475.07,
+      "metric": 0.9583,
+      "genMs": 323.6
+    },
+    {
+      "gen": 217,
+      "meanFitness": 414.89,
+      "metric": 0.8333,
+      "genMs": 407
+    },
+    {
+      "gen": 218,
+      "meanFitness": 435.37,
+      "metric": 0.8125,
+      "genMs": 445.8
+    },
+    {
+      "gen": 219,
+      "meanFitness": 448.66,
+      "metric": 0.8542,
+      "genMs": 364.9
+    },
+    {
+      "gen": 220,
+      "meanFitness": 387.12,
+      "metric": 0.7708,
+      "genMs": 393.3,
+      "checkpointWinRate": 0.95,
+      "checkpointWestWR": 1,
+      "checkpointEastWR": 0.9
+    },
+    {
+      "gen": 221,
+      "meanFitness": 407.69,
+      "metric": 0.7969,
+      "genMs": 480.1
+    },
+    {
+      "gen": 222,
+      "meanFitness": 477.29,
+      "metric": 0.9245,
+      "genMs": 395.1
+    },
+    {
+      "gen": 223,
+      "meanFitness": 440.33,
+      "metric": 0.888,
+      "genMs": 403.5
+    },
+    {
+      "gen": 224,
+      "meanFitness": 444.18,
+      "metric": 0.8568,
+      "genMs": 437
+    },
+    {
+      "gen": 225,
+      "meanFitness": 462.98,
+      "metric": 0.9062,
+      "genMs": 384.4
+    },
+    {
+      "gen": 226,
+      "meanFitness": 436.01,
+      "metric": 0.8411,
+      "genMs": 377.4
+    },
+    {
+      "gen": 227,
+      "meanFitness": 442.52,
+      "metric": 0.9063,
+      "genMs": 346.5
+    },
+    {
+      "gen": 228,
+      "meanFitness": 475.81,
+      "metric": 0.9479,
+      "genMs": 434.3
+    },
+    {
+      "gen": 229,
+      "meanFitness": 463.54,
+      "metric": 0.9505,
+      "genMs": 407.6
+    },
+    {
+      "gen": 230,
+      "meanFitness": 489.07,
+      "metric": 0.9557,
+      "genMs": 361.1,
+      "checkpointWinRate": 1,
+      "checkpointWestWR": 1,
+      "checkpointEastWR": 1
+    },
+    {
+      "gen": 231,
+      "meanFitness": 443.3,
+      "metric": 0.8229,
+      "genMs": 433.4
+    },
+    {
+      "gen": 232,
+      "meanFitness": 424.24,
+      "metric": 0.8047,
+      "genMs": 429.9
+    },
+    {
+      "gen": 233,
+      "meanFitness": 455.22,
+      "metric": 0.9219,
+      "genMs": 435.3
+    },
+    {
+      "gen": 234,
+      "meanFitness": 460.67,
+      "metric": 0.8854,
+      "genMs": 431.9
+    },
+    {
+      "gen": 235,
+      "meanFitness": 430.69,
+      "metric": 0.862,
+      "genMs": 376.2
+    },
+    {
+      "gen": 236,
+      "meanFitness": 469.57,
+      "metric": 0.9349,
+      "genMs": 384.4
+    },
+    {
+      "gen": 237,
+      "meanFitness": 461.64,
+      "metric": 0.8802,
+      "genMs": 402.9
+    },
+    {
+      "gen": 238,
+      "meanFitness": 496.11,
+      "metric": 0.9635,
+      "genMs": 322.8
+    },
+    {
+      "gen": 239,
+      "meanFitness": 420.08,
+      "metric": 0.8438,
+      "genMs": 428.5
+    },
+    {
+      "gen": 240,
+      "meanFitness": 487.7,
+      "metric": 0.9714,
+      "genMs": 354.3,
+      "checkpointWinRate": 0.95,
+      "checkpointWestWR": 0.9,
+      "checkpointEastWR": 1
     }
   ]
 }

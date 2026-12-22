@@ -140,6 +140,7 @@ fn clear_game_tables() {
 fn spawn_match_internal(seed: u32, ship_count: i32) {
   let sc = clamp(ship_count, 2, 32)
   core_reset_slab(seed, 0.016666668)
+  Camera.fov[0] = 0.96
   rl_reset_slab()
   init_wave_preset(u32(2))
   init_buoyancy_defaults()
@@ -236,9 +237,24 @@ fn spawn_match_internal(seed: u32, ship_count: i32) {
     let def_id = raw_def & 3
     let c_id = ShipDefs.cannon_def_id[def_id] & 3
 
-    let mut bx: f32 = -30.0
+    let mut bx: f32 = -46.0
     let mut bz: f32 = 0.0
-    if sc > 2 {
+    if sc > 2 and sc <= 8 {
+      // Spread-out 4v4 line-abreast echelon on each team's own side (strictly X-mirror symmetric)
+      if local_idx == 0 {
+        bx = -58.0
+        bz = -14.0
+      } else if local_idx == 1 {
+        bx = -64.0
+        bz = 18.0
+      } else if local_idx == 2 {
+        bx = -70.0
+        bz = -44.0
+      } else {
+        bx = -70.0
+        bz = 44.0
+      }
+    } else if sc > 8 {
       let col_line = local_idx / 8
       let raw_row = local_idx - col_line * 8
       let mut row = raw_row
@@ -247,9 +263,9 @@ fn spawn_match_internal(seed: u32, ship_count: i32) {
       } else if col_line == 0 and raw_row == 3 {
         row = 0
       }
-      bx = -54.0 - f32(col_line) * 20.0
+      bx = -58.0 - f32(col_line) * 22.0
       let z_stagger: f32 = if col_line > 0 { 9.5 } else { 0.0 }
-      bz = (f32(row) - 3.5) * 17.5 + z_stagger
+      bz = (f32(row) - 3.5) * 18.0 + z_stagger
     }
 
     let sx = if team == u32(0) { bx } else { -bx }

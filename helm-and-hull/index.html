@@ -30,10 +30,39 @@
         -webkit-user-select: none;
         -webkit-touch-callout: none;
       }
+      @keyframes hh-spin {
+        from { transform: rotate(0deg); }
+        to { transform: rotate(360deg); }
+      }
+      .hh-boot {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        background: #08121c;
+      }
+      .hh-spinner {
+        width: 24px;
+        height: 24px;
+        border-radius: 50%;
+        border: 2px solid rgba(244, 239, 228, 0.16);
+        border-top-color: #f5c278;
+        animation: hh-spin 0.85s linear infinite;
+      }
     </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="hh-boot">
+        <div class="hh-spinner"></div>
+        <div style="font-size:12px;letter-spacing:0.2em;text-transform:uppercase;opacity:0.75;">
+          Loading Helm &amp; Hull...
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
