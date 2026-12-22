@@ -32,7 +32,7 @@
     "test:all": "bun run build:wasm && bun run types && bun run check:hull && bun run typecheck && bun run test:unit && bun run playtest && bun run experiment && bun run faults && bun run eval:balance && bun run eval:heldout && bun run build && bun run smoke"
   },
   "dependencies": {
-    "@hull-lang/engine": "file:../../hull-engine",
+    "@hull-lang/engine": "^0.1.0",
     "@hull-lang/sdk": "^0.6.0"
   },
   "devDependencies": {
