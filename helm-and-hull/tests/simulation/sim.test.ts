@@ -190,14 +190,14 @@ describe("Helm & Hull combat physics & slab invariants", () => {
     const prog = gameMod.createProgram();
     try {
       prog.actions.reset_match(42);
-      const { Clock, Match, Ships, Projectiles } = prog.tables;
+      const { Match, Ships, Projectiles } = prog.tables;
       prog.actions.set_input(0, 0, 0, Math.PI * 0.5, FIRE_STBD);
       prog.actions.step_tick();
       const shotsAfterFirst = Match.total_shots[0] ?? 0;
       expect(shotsAfterFirst).toBeGreaterThan(0);
       expect(Projectiles.len).toBeGreaterThan(0);
 
-      Ships.stbd_cd[0] = 0; Ships.stbd_cannon[0] = 0; Clock.freeze_ticks[0] = 2;
+      Ships.stbd_cd[0] = 0; Ships.stbd_cannon[0] = 0; Match.freeze_ticks[0] = 2;
       prog.actions.set_input(0, 0, 0, Math.PI * 0.5, FIRE_STBD);
       prog.actions.step_tick();
       expect(Match.total_shots[0]).toBe(shotsAfterFirst);

@@ -19,6 +19,7 @@ fn sail_wind_efficiency(ship_yaw: f32, wind_angle: f32) -> f32 {
 fn stage_sailing(dt: f32) {
   let sim_t = Clock.sim_time[0]
   let storm = Environment.storm[0]
+  let wave_amp = helm_wave_amp(storm)
   let wind_ang = Environment.wind_angle[0]
   let wind_spd = Environment.wind_speed[0]
   let wind_x = sin(wind_ang) * wind_spd
@@ -86,7 +87,7 @@ fn stage_sailing(dt: f32) {
           half_beam,
           Ships.vy[slot],
           sim_t,
-          storm
+          wave_amp
         )
         let target_y = heave - f32(Ships.breached_count[slot]) * 0.28
         let spring_ay = (target_y - Ships.y[slot]) * 18.0 - Ships.vy[slot] * 5.2
@@ -137,7 +138,7 @@ fn stage_sailing(dt: f32) {
         Ships.x[slot] += Ships.vx[slot] * dt
         Ships.z[slot] += Ships.vz[slot] * dt
         Ships.sink_depth[slot] += 1.65 * dt
-        let wh = wave_height(Ships.x[slot], Ships.z[slot], sim_t, storm)
+        let wh = wave_height(Ships.x[slot], Ships.z[slot], sim_t, wave_amp)
         Ships.y[slot] = wh - Ships.sink_depth[slot]
         Ships.roll[slot] = clamp(Ships.roll[slot] + 0.42 * dt, -1.1, 1.1)
         Ships.pitch[slot] = clamp(Ships.pitch[slot] - 0.24 * dt, -0.8, 0.8)
@@ -167,7 +168,7 @@ fn stage_sailing(dt: f32) {
       FloatingDebris.roll[ds],
       dt,
       sim_t,
-      storm,
+      wave_amp,
       wind_x,
       wind_z
     )

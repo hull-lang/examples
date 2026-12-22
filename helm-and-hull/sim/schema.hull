@@ -61,12 +61,22 @@ hull Environment[1] {
   wind_speed: f32
 }
 
+// North Atlantic storm amplitude curve matching Helm & Hull's trained NN physics.
+@shared
+fn helm_wave_amp(storm: f32) -> f32 {
+  return 0.45 + 0.85 * clamp(storm, 0.0, 1.5)
+}
+
 hull Match[1] {
   state: MatchPhase
   mode: MatchMode
   ship_count: i32
   arena_radius: f32
   max_ticks: u32
+  freeze_ticks: u32
+  damage_dealt: f32
+  damage_taken: f32
+  winner_team: u32
   wave_slam_count: u32
   broadside_hits: u32
   total_shots: u32

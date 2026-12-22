@@ -19,7 +19,7 @@ fn stage_contacts() {
     let b = Contacts.b_idx[i]
     let nx = Contacts.nx[i]
     let nz = Contacts.nz[i]
-    let imp = Contacts.impulse[i]
+    let imp = Contacts.penetration[i]
 
     if kind == u32(1) and a >= 0 and b >= 0 and a < 32 and b < 32 {
       // Ship-vs-Ship symmetric separation + bow-closing-velocity ram advantage

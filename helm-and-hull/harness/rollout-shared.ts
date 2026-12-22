@@ -2,11 +2,10 @@
 
 import { createShipCommand, type ShipCommand } from "../ai/scripted.ts";
 import {
-  createActionOut,
   createWasmMlpRunner,
   hashSeedU32,
+  MLP_OUTPUT_DIM,
   MLP_WEIGHT_COUNT,
-  type ActionOut,
   type WasmMlpRunner,
 } from "@hull-lang/engine/parts/nn/weights";
 import {
@@ -105,8 +104,8 @@ export interface WasmRolloutScratch {
   readonly oppRunner: WasmMlpRunner;
   readonly randOppWeights: Float32Array;
   randOppSeed: number;
-  readonly act0: ActionOut;
-  readonly act1: ActionOut;
+  readonly act0: Float32Array;
+  readonly act1: Float32Array;
   readonly cmd0: ShipCommand;
   readonly cmd1: ShipCommand;
   readonly visitedStates: Set<number>;
@@ -122,8 +121,8 @@ export function createWasmRolloutScratch(mlpMod: MlpWasmModule): WasmRolloutScra
     oppRunner,
     randOppWeights: new Float32Array(MLP_WEIGHT_COUNT),
     randOppSeed: -1,
-    act0: createActionOut(),
-    act1: createActionOut(),
+    act0: new Float32Array(MLP_OUTPUT_DIM),
+    act1: new Float32Array(MLP_OUTPUT_DIM),
     cmd0: createShipCommand(),
     cmd1: createShipCommand(),
     visitedStates: new Set<number>(),
@@ -135,15 +134,12 @@ export function createWasmRolloutScratch(mlpMod: MlpWasmModule): WasmRolloutScra
   };
 }
 
-export function isActionFinite(a: ActionOut): boolean {
-  return (
-    Number.isFinite(a.rudder) && Math.abs(a.rudder) <= 1.0001 &&
-    Number.isFinite(a.aim_yaw) && Math.abs(a.aim_yaw) <= 1.0001 &&
-    Number.isFinite(a.sail_signal) && Math.abs(a.sail_signal) <= 1.0001 &&
-    Number.isFinite(a.fire_port_logit) && Math.abs(a.fire_port_logit) <= 1.0001 &&
-    Number.isFinite(a.fire_stbd_logit) && Math.abs(a.fire_stbd_logit) <= 1.0001 &&
-    Number.isFinite(a.brace_logit) && Math.abs(a.brace_logit) <= 1.0001
-  );
+export function isActionFinite(a: Float32Array): boolean {
+  for (let i = 0; i < MLP_OUTPUT_DIM; i++) {
+    const v = a[i] ?? Number.NaN;
+    if (!Number.isFinite(v) || Math.abs(v) > 1.0001) return false;
+  }
+  return true;
 }
 
 export function applySlotCommand(prog: SimHullProgram, slot: number, cmd: ShipCommand): void {

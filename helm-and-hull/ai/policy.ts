@@ -5,11 +5,10 @@
 
 import { loadMlpProgram } from "@hull-lang/engine/parts/nn/mlp";
 import {
-  createActionOut,
   createWasmMlpRunner,
   decodeWeightsBinary,
   MLP_INPUT_DIM,
-  type ActionOut,
+  MLP_OUTPUT_DIM,
   type WasmMlpProgramLike,
 } from "@hull-lang/engine/parts/nn/weights";
 import { BTN_BRACE, BTN_FIRE_PORT, BTN_FIRE_STBD, BTN_RAM } from "../host/controls";
@@ -54,19 +53,23 @@ function clampFinite(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
-/** Zero-allocation decoder from Wasm MLP tanh outputs to clamped `ShipCommand`. */
-export function decodeActionToCommand(action: ActionOut, shipYaw: number, out: ShipCommand): ShipCommand {
-  const rudder = Math.fround(clampFinite(action.rudder, -1, 1));
-  const sailSig = clampFinite(action.sail_signal, -1, 1);
+/** Zero-allocation decoder from 6-lane Wasm MLP tanh outputs to clamped `ShipCommand`. */
+export function decodeActionToCommand(action: Float32Array, shipYaw: number, out: ShipCommand): ShipCommand {
+  const rudder = Math.fround(clampFinite(action[0] ?? 0, -1, 1));
+  const aimRaw = clampFinite(action[1] ?? 0, -1, 1);
+  const sailSig = clampFinite(action[2] ?? 0, -1, 1);
+  const firePortLogit = action[3] ?? 0;
+  const fireStbdLogit = action[4] ?? 0;
+  const braceLogit = action[5] ?? 0;
   const sailCmd: -1 | 0 | 1 = sailSig > 0.25 ? 1 : sailSig < -0.25 ? -1 : 0;
-  const aimYaw = Math.fround(wrapAngle(shipYaw + clampFinite(action.aim_yaw, -1, 1) * Math.PI));
+  const aimYaw = Math.fround(wrapAngle(shipYaw + aimRaw * Math.PI));
 
   let buttons = 0;
-  if (Number.isFinite(action.fire_port_logit) && action.fire_port_logit > 0) buttons |= BTN_FIRE_PORT;
-  if (Number.isFinite(action.fire_stbd_logit) && action.fire_stbd_logit > 0) buttons |= BTN_FIRE_STBD;
-  if (Number.isFinite(action.brace_logit)) {
-    if (action.brace_logit > 0) buttons |= BTN_BRACE;
-    else if (action.brace_logit < -0.55 && sailSig > 0.4) buttons |= BTN_RAM;
+  if (Number.isFinite(firePortLogit) && firePortLogit > 0) buttons |= BTN_FIRE_PORT;
+  if (Number.isFinite(fireStbdLogit) && fireStbdLogit > 0) buttons |= BTN_FIRE_STBD;
+  if (Number.isFinite(braceLogit)) {
+    if (braceLogit > 0) buttons |= BTN_BRACE;
+    else if (braceLogit < -0.55 && sailSig > 0.4) buttons |= BTN_RAM;
   }
 
   out.rudder = rudder;
@@ -109,7 +112,7 @@ export function createNnPolicy(
       ? weights
       : decodeWeightsBinary(weights instanceof Uint8Array ? weights : new Uint8Array(weights));
   const runner = createWasmMlpRunner(mlpProgram, f32Weights);
-  const scratchAction = createActionOut();
+  const scratchAction = new Float32Array(MLP_OUTPUT_DIM);
   let disposed = false;
 
   return {
@@ -129,7 +132,7 @@ export function createNnPolicy(
         out.buttons = 0;
         return out;
       }
-      runner.infer(AgentObs.obs, s * MLP_INPUT_DIM, scratchAction);
+      runner.inferVector(AgentObs.obs, s * MLP_INPUT_DIM, scratchAction);
       return decodeActionToCommand(scratchAction, Ships.yaw[s] ?? 0, out);
     },
     dispose(): void {

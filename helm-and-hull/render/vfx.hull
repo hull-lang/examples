@@ -53,22 +53,27 @@ fn vfx_hash31(n: u32) -> Vec3 {
   return Vec3(a, b, c)
 }
 
+@shared
+fn vfx_wave_amp(storm: f32) -> f32 {
+  return 0.45 + 0.85 * clamp(storm, 0.0, 1.5)
+}
+
 // Height of a tilted flat decal card at `offset` metres from `center` over shared `wave_height`.
 @shared
-fn vfx_sea_card_height(center: Vec2, offset: Vec2, radius: f32, t: f32, storm: f32) -> f32 {
-  let east = wave_height(center.x + radius, center.y, t, storm)
-  let west = wave_height(center.x - radius, center.y, t, storm)
-  let north = wave_height(center.x, center.y + radius, t, storm)
-  let south = wave_height(center.x, center.y - radius, t, storm)
+fn vfx_sea_card_height(center: Vec2, offset: Vec2, radius: f32, t: f32, wave_amp: f32) -> f32 {
+  let east = wave_height(center.x + radius, center.y, t, wave_amp)
+  let west = wave_height(center.x - radius, center.y, t, wave_amp)
+  let north = wave_height(center.x, center.y + radius, t, wave_amp)
+  let south = wave_height(center.x, center.y - radius, t, wave_amp)
   let slope = Vec2(east - west, north - south) * (0.5 / radius)
   let mean = (east + west + north + south) * 0.25
-  let mut lift = wave_height(center.x, center.y, t, storm) - mean
+  let mut lift = wave_height(center.x, center.y, t, wave_amp) - mean
   lift = max(lift, abs(east + west - north - south) * 0.25)
   for i in 0..4 {
     let di = u32(i)
     let d = (Vec2(f32(di & u32(1)), f32(di >> u32(1))) - Vec2(0.5)) * (radius * 1.1)
     let p = center + d
-    lift = max(lift, wave_height(p.x, p.y, t, storm) - mean - dot(slope, d))
+    lift = max(lift, wave_height(p.x, p.y, t, wave_amp) - mean - dot(slope, d))
   }
   return mean + lift + dot(slope, offset) + 0.05
 }
@@ -403,11 +408,12 @@ fn vs_vfx(
   let style = u32(plook.x + 0.5)
   let lightning = u.sun_dir.w
   let sun_dir = normalize(u.sun_dir.xyz)
+  let wave_amp = vfx_wave_amp(storm)
   let mut center = pr.xyz
 
   // Column (4) and skirt (5) ride the shared swell under them.
   if style == u32(4) or style == u32(5) {
-    center.y = wave_height(center.x, center.z, t, storm) - select(0.5, 0.0, style == u32(5))
+    center.y = wave_height(center.x, center.z, t, wave_amp) - select(0.5, 0.0, style == u32(5))
   }
 
   let to_center = center - u.cam_pos.xyz
@@ -445,9 +451,9 @@ fn vs_vfx(
 
   let along = mix(-radius, seg + radius, corner.x)
   let mut wp = center + ax * along + ay * (corner.y * radius)
-  let sea = wave_height(wp.x, wp.z, t, storm)
+  let sea = wave_height(wp.x, wp.z, t, wave_amp)
   if is_decal {
-    wp.y = vfx_sea_card_height(center.xz, wp.xz - center.xz, radius, t, storm)
+    wp.y = vfx_sea_card_height(center.xz, wp.xz - center.xz, radius, t, wave_amp)
   }
 
   let mut clip_pos = u.view_proj * Vec4(wp, 1.0)
@@ -479,7 +485,19 @@ fn vs_vfx(
   let to_sun = max(dot(view, sun_dir), 0.0)
   let out_local = Vec3(along / radius, corner.y, wp.y - sea)
   let out_kindle = 1.3 * kindle / (1.3 + kindle)
-  let out_haze = Vec4(storm_horizon(view, sun_dir, storm, lightning, t), storm_fog(dist))
+  let out_haze = Vec4(
+    atmos_horizon(
+      view,
+      sun_dir,
+      Vec3(0.018, 0.028, 0.056),
+      Vec3(0.056, 0.082, 0.116),
+      Vec3(1.0, 0.405, 0.095),
+      storm,
+      lightning,
+      t
+    ),
+    atmos_fog(dist, 18.0, 405.0, 1.0)
+  )
   let out_sun = Vec4(Vec3(2.05, 1.16, 0.56) * sun_break(center.xz, t), to_sun * to_sun * to_sun * to_sun)
   let out_frame = Vec4(dot(sun_dir, ax), dot(sun_dir, ay), -dot(sun_dir, view), seg / radius)
 
@@ -625,6 +643,6 @@ fn fs_vfx(fin: VfxVsOut, u: VfxUniforms) -> Vec4 {
   let out_block = block * contact
   let matter = clamp(block / max(cover, 0.0001), 0.0, 1.0)
   let hazed = mix(rad, fin.haze.rgb * matter, fin.haze.w)
-  let color = storm_output(hazed, u.env0.z, fin.clip_pos.xy).rgb
+  let color = tonemap_output(hazed, 1.10, u.env0.z, fin.clip_pos.xy).rgb
   return Vec4(color * (cover * contact), out_block)
 }

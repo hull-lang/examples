@@ -24,7 +24,7 @@ function stepOpponentSlot(
   scratch: WasmRolloutScratch,
 ): boolean {
   if ((opponent === "SelfPlay" && hasSelfPlay) || opponent === "RandomNN") {
-    scratch.oppRunner.infer(prog.tables.AgentObs.obs, slot * MLP_INPUT_DIM, scratch.act1);
+    scratch.oppRunner.inferVector(prog.tables.AgentObs.obs, slot * MLP_INPUT_DIM, scratch.act1);
     if (!isActionFinite(scratch.act1)) return false;
     decodeActionToCommand(scratch.act1, prog.tables.Ships.yaw[slot] ?? 0, scratch.cmd1);
     applySlotCommand(prog, slot, scratch.cmd1);
@@ -71,7 +71,8 @@ export function runGoalEpisodeWasm(
   }
 
   resetMatch(prog, scenario.seed >>> 0, shipCount);
-  const arenaR = prog.tables.Match.arena_radius[0] ?? 145;
+  const match = prog.tables.Match;
+  const arenaR = match.arena_radius[0] ?? 145;
   const ships = prog.tables.Ships;
   const ep = prog.tables.Episode;
   const contacts = prog.tables.Contacts;
@@ -102,7 +103,7 @@ export function runGoalEpisodeWasm(
           const inp = getBotFn(candBotName)(prog, s, t);
           prog.actions.set_input(s, Math.fround(inp.rudder), inp.sail_cmd | 0, Math.fround(inp.aim_yaw), inp.buttons >>> 0);
         } else {
-          scratch.candRunner.infer(obs, s * MLP_INPUT_DIM, scratch.act0);
+          scratch.candRunner.inferVector(obs, s * MLP_INPUT_DIM, scratch.act0);
           if (!isActionFinite(scratch.act0)) {
             nanOrOob = true;
             break;
@@ -117,7 +118,7 @@ export function runGoalEpisodeWasm(
     }
     if (nanOrOob) break;
 
-    const frozen = (clock.freeze_ticks[0] ?? 0) > 0;
+    const frozen = (match.freeze_ticks[0] ?? 0) > 0;
     prog.actions.step_tick();
     ticks += 1;
 

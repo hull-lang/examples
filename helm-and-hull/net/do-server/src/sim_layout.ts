@@ -4,20 +4,20 @@
 import type { MatchRoomSim, RoomSimLayout } from "../../backfill";
 
 export const HELM_AND_HULL_SIM_LAYOUT: RoomSimLayout = Object.freeze({
-  layoutHash: "2874e368dce8611e",
-  buildHash: "816d97b890887208",
-  totalBytes: 539824,
+  layoutHash: "5a6175c634d93f22",
+  buildHash: "bedf36c9f8471ea9",
+  totalBytes: 542768,
   minPages: 10,
-  episodeDoneOffset: 320388,
-  episodeOutcomeOffset: 320392,
-  agentObsOffset: 312168,
-  shipsStatusOffset: 325112,
-  shipsXOffset: 324408,
-  shipsZOffset: 324920,
-  shipsYawOffset: 324664,
-  shipsSailOffset: 325080,
-  shipsPortCdOffset: 322872,
-  shipsStbdCdOffset: 323512,
+  episodeDoneOffset: 323100,
+  episodeOutcomeOffset: 323104,
+  agentObsOffset: 314888,
+  shipsStatusOffset: 328056,
+  shipsXOffset: 327352,
+  shipsZOffset: 327864,
+  shipsYawOffset: 327608,
+  shipsSailOffset: 328024,
+  shipsPortCdOffset: 325816,
+  shipsStbdCdOffset: 326456,
 });
 
 interface DoSimExports {

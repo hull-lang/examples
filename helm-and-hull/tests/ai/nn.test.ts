@@ -10,9 +10,9 @@ import { computeScriptedCommand, createShipCommand } from "../../ai/scripted.ts"
 import { auditWasmSimd128, auditWasmSimdOpcodes } from "../../harness/sim-loader.ts";
 import {
   MLP_INPUT_DIM,
+  MLP_OUTPUT_DIM,
   MLP_WEIGHT_BYTES,
   MLP_WEIGHT_COUNT,
-  createActionOut,
   createWasmMlpRunner,
   decodeWeightsBinary,
   encodeWeightsBinary,
@@ -105,20 +105,23 @@ describe("Trained Wasm SIMD128 policies & zero-NaN rollouts", () => {
         runner.loadWeightsBinary(bytes);
 
         simProg.actions.reset_match(stem === "goal_captain" ? 42 : 77);
-        const actionOut = createActionOut();
+        const actionOut = new Float32Array(MLP_OUTPUT_DIM);
         const cmdOut = createShipCommand();
         const startX = simProg.tables.Ships.x[0] ?? 0;
         const startZ = simProg.tables.Ships.z[0] ?? 0;
 
         for (let t = 0; t < 180; t++) {
           const obs = simProg.tables.AgentObs.obs;
-          runner.infer(obs, 0, actionOut);
-          expect(Number.isFinite(actionOut.rudder)).toBe(true);
-          expect(Math.abs(actionOut.rudder)).toBeLessThanOrEqual(1.0);
-          expect(Number.isFinite(actionOut.aim_yaw)).toBe(true);
-          expect(Math.abs(actionOut.aim_yaw)).toBeLessThanOrEqual(1.0);
-          expect(Number.isFinite(actionOut.sail_signal)).toBe(true);
-          expect(Math.abs(actionOut.sail_signal)).toBeLessThanOrEqual(1.0);
+          runner.inferVector(obs, 0, actionOut);
+          const rudder = actionOut[0] ?? Number.NaN;
+          const aimYaw = actionOut[1] ?? Number.NaN;
+          const sailSig = actionOut[2] ?? Number.NaN;
+          expect(Number.isFinite(rudder)).toBe(true);
+          expect(Math.abs(rudder)).toBeLessThanOrEqual(1.0);
+          expect(Number.isFinite(aimYaw)).toBe(true);
+          expect(Math.abs(aimYaw)).toBeLessThanOrEqual(1.0);
+          expect(Number.isFinite(sailSig)).toBe(true);
+          expect(Math.abs(sailSig)).toBeLessThanOrEqual(1.0);
 
           decodeActionToCommand(actionOut, simProg.tables.Ships.yaw[0] ?? 0, cmdOut);
           expect(cmdOut.rudder).toBeGreaterThanOrEqual(-1);

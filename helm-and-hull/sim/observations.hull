@@ -37,7 +37,8 @@ fn pack_ship_obs(raw_slot: i32, raw_ship_n: i32, ar: f32, sim_t: f32, storm: f32
   AgentObs.obs[base + 10] = clamp(f32(Ships.breached_count[slot]) / 3.0, 0.0, 1.0) * 2.0 - 1.0
   AgentObs.obs[base + 11] = clamp(1.0 - Ships.ram_cd[slot] / 3.5, 0.0, 1.0) * 2.0 - 1.0
   AgentObs.obs[base + 12] = clamp(Ships.brace_timer[slot] / 0.6, 0.0, 1.0) * 2.0 - 1.0
-  AgentObs.obs[base + 13] = clamp(wave_height(mx, mz, sim_t, storm) / 3.0, -1.0, 1.0)
+  let wave_amp = helm_wave_amp(storm)
+  AgentObs.obs[base + 13] = clamp(wave_height(mx, mz, sim_t, wave_amp) / 3.0, -1.0, 1.0)
 
   // 14..21: cannon reloads (exact CannonDefs.reload_sec), ammo readiness, wind, speed, arena radial
   let port_rdy = clamp(1.0 - Ships.port_cd[slot] / reload_s, 0.0, 1.0)
@@ -198,7 +199,8 @@ fn pack_ship_obs(raw_slot: i32, raw_ship_n: i32, ar: f32, sim_t: f32, storm: f32
     AgentObs.obs[base + 53] = -1.0
   }
 
-  let clr = clearance_at(mx, mz, ShipDefs.radius[def_id], ar)
+  let ship_rad = ShipDefs.radius[def_id]
+  let clr = min(clearance_at(mx, 0.0, mz, ship_rad), clearance_to_circle(mx, mz, ship_rad, 0.0, 0.0, ar))
   let mut obs_d: f32 = ar
   let mut avoid_x: f32 = -mx
   let mut avoid_z: f32 = -mz

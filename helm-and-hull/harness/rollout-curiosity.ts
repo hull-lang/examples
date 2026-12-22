@@ -89,7 +89,7 @@ export function runCuriosityEpisodeWasm(
           btns = inp.buttons >>> 0;
           prog.actions.set_input(s, Math.fround(inp.rudder), inp.sail_cmd | 0, Math.fround(inp.aim_yaw), btns);
         } else {
-          scratch.candRunner.infer(obs, s * MLP_INPUT_DIM, scratch.act0);
+          scratch.candRunner.inferVector(obs, s * MLP_INPUT_DIM, scratch.act0);
           if (!isActionFinite(scratch.act0)) {
             nanOrOob = true;
             break;
@@ -114,7 +114,7 @@ export function runCuriosityEpisodeWasm(
     }
     if (nanOrOob) break;
 
-    const frozen = (clock.freeze_ticks[0] ?? 0) > 0;
+    const frozen = (match.freeze_ticks[0] ?? 0) > 0;
     prog.actions.step_tick();
     ticks += 1;
 

@@ -42,7 +42,7 @@ export interface AttributeContext {
 
 export function attributeWritePhase(table: string, column: string, ctx: AttributeContext = {}): string {
   if (table === "Transforms" && column.startsWith("prev_")) return "core_snapshot_transforms";
-  if (table === "Clock") return column === "freeze_ticks" ? "stage_contacts" : "clock_and_events";
+  if (table === "Clock") return "clock_and_events";
   if (table === "Environment") return "clock_and_events";
   if (table === "AgentObs") return "stage_pack_agent_obs";
   if (table === "Camera") return column === "shake" && ctx.hasShotOrHit ? "stage_decide" : "stage_late_camera";
@@ -85,7 +85,7 @@ export function attributeWritePhase(table: string, column: string, ctx: Attribut
 
 function readTriggeringContext(rt: SlabRuntime<SimHullProgram>) {
   const prog = rt.program;
-  const contacts: { index: number; kind: number; kindLabel: string; a_idx: number; b_idx: number; impulse: number }[] = [];
+  const contacts: { index: number; kind: number; kindLabel: string; a_idx: number; b_idx: number; penetration: number }[] = [];
   for (let i = 0; i < prog.tables.Contacts.len; i++) {
     const kind = prog.tables.Contacts.kind[i] ?? 0;
     contacts.push({
@@ -94,7 +94,7 @@ function readTriggeringContext(rt: SlabRuntime<SimHullProgram>) {
       kindLabel: CONTACT_LABELS[kind] ?? `kind_${kind}`,
       a_idx: prog.tables.Contacts.a_idx[i] ?? -1,
       b_idx: prog.tables.Contacts.b_idx[i] ?? -1,
-      impulse: Number((prog.tables.Contacts.impulse[i] ?? 0).toFixed(3)),
+      penetration: Number((prog.tables.Contacts.penetration[i] ?? 0).toFixed(3)),
     });
   }
   const vfx: { index: number; vfx_id: number; label: string; x: number; z: number }[] = [];
@@ -156,7 +156,7 @@ export function buildCausalAttribution(
   const v0 = allVfx[0];
   const i0 = varCtx.inputs[0];
   const triggerText = c0
-    ? `Contact[${c0.index}] ${c0.kindLabel}(a=${c0.a_idx},b=${c0.b_idx},imp=${c0.impulse})`
+    ? `Contact[${c0.index}] ${c0.kindLabel}(a=${c0.a_idx},b=${c0.b_idx},pen=${c0.penetration})`
     : v0
       ? `Vfx[${v0.index}] ${v0.label}`
       : i0

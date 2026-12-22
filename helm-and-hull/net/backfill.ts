@@ -3,11 +3,10 @@
 
 import {
   MLP_INPUT_DIM,
+  MLP_OUTPUT_DIM,
   MLP_WEIGHT_COUNT,
-  createActionOut,
   createWasmMlpRunner,
   decodeWeightsBinary,
-  type ActionOut,
   type WasmMlpProgramLike,
 } from "@hull-lang/engine/parts/nn/weights";
 import { NEUTRAL_INPUT, quantizeInput, type QuantizedInput } from "./protocol";
@@ -144,24 +143,14 @@ export interface MlpModuleOffsets {
   readonly minPages: number;
   readonly weightsOffset: number;
   readonly obsOffset: number;
-  readonly actAimYawOffset: number;
-  readonly actBraceOffset: number;
-  readonly actPortOffset: number;
-  readonly actStbdOffset: number;
-  readonly actRudderOffset: number;
-  readonly actSailOffset: number;
+  readonly actionOffset: number;
 }
 
 export const MLP_INFER_OFFSETS: MlpModuleOffsets = Object.freeze({
   minPages: 2,
   weightsOffset: 76,
   obsOffset: 18300,
-  actAimYawOffset: 18844,
-  actBraceOffset: 18848,
-  actPortOffset: 18852,
-  actStbdOffset: 18856,
-  actRudderOffset: 18860,
-  actSailOffset: 18864,
+  actionOffset: 18844,
 });
 
 function isMlpExports(
@@ -186,14 +175,7 @@ export function createWasmMlpProgramFromModule(
     tables: {
       MlpWeights: { data: new Float32Array(buf, offsets.weightsOffset, MLP_WEIGHT_COUNT) },
       MlpObs: { data: new Float32Array(buf, offsets.obsOffset, MLP_INPUT_DIM) },
-      MlpAction: {
-        rudder: new Float32Array(buf, offsets.actRudderOffset, 1),
-        aim_yaw: new Float32Array(buf, offsets.actAimYawOffset, 1),
-        sail_signal: new Float32Array(buf, offsets.actSailOffset, 1),
-        fire_port_logit: new Float32Array(buf, offsets.actPortOffset, 1),
-        fire_stbd_logit: new Float32Array(buf, offsets.actStbdOffset, 1),
-        brace_logit: new Float32Array(buf, offsets.actBraceOffset, 1),
-      },
+      MlpAction: { data: new Float32Array(buf, offsets.actionOffset, MLP_OUTPUT_DIM) },
     },
     actions: { mlp_forward: forward },
   };
@@ -207,15 +189,20 @@ function wrapSignedAngle(rad: number): number {
   return r;
 }
 
-function decodeMlpActionToQuantized(action: ActionOut, shipYaw: number): QuantizedInput {
-  const rudder = Math.fround(Math.max(-1, Math.min(1, action.rudder)));
-  const sailCmd = action.sail_signal > 0.25 ? 1 : action.sail_signal < -0.25 ? -1 : 0;
-  const aimYaw = Math.fround(wrapSignedAngle(shipYaw + action.aim_yaw * Math.PI));
+function decodeMlpActionToQuantized(action: Float32Array, shipYaw: number): QuantizedInput {
+  const rudder = Math.fround(Math.max(-1, Math.min(1, action[0] ?? 0)));
+  const aimRaw = action[1] ?? 0;
+  const sailSig = action[2] ?? 0;
+  const firePort = action[3] ?? 0;
+  const fireStbd = action[4] ?? 0;
+  const brace = action[5] ?? 0;
+  const sailCmd = sailSig > 0.25 ? 1 : sailSig < -0.25 ? -1 : 0;
+  const aimYaw = Math.fround(wrapSignedAngle(shipYaw + aimRaw * Math.PI));
   let buttons = 0;
-  if (action.fire_port_logit > 0.0) buttons |= BTN_FIRE_PORT;
-  if (action.fire_stbd_logit > 0.0) buttons |= BTN_FIRE_STBD;
-  if (action.brace_logit > 0.0) buttons |= BTN_BRACE;
-  else if (action.brace_logit < -0.55 && action.sail_signal > 0.4) buttons |= BTN_RAM_BOOST;
+  if (firePort > 0.0) buttons |= BTN_FIRE_PORT;
+  if (fireStbd > 0.0) buttons |= BTN_FIRE_STBD;
+  if (brace > 0.0) buttons |= BTN_BRACE;
+  else if (brace < -0.55 && sailSig > 0.4) buttons |= BTN_RAM_BOOST;
   return quantizeInput({ rudder, sailCmd, aimYaw, buttons });
 }
 
@@ -232,7 +219,7 @@ export function createWasmNnBackfill(
       ? weights
       : decodeWeightsBinary(weights instanceof Uint8Array ? weights : new Uint8Array(weights));
   const runner = createWasmMlpRunner(mlpProgram, f32Weights);
-  const scratchAction = createActionOut();
+  const scratchAction = new Float32Array(MLP_OUTPUT_DIM);
 
   let cachedBuf: ArrayBuffer | null = null;
   let cachedObs: Float32Array | null = null;
@@ -249,7 +236,7 @@ export function createWasmNnBackfill(
       const status = cachedView.getUint8(sim.layout.shipsStatusOffset + slot);
       if (status !== 0) return NEUTRAL_INPUT;
       const shipYaw = cachedView.getFloat32(sim.layout.shipsYawOffset + slot * 4, true);
-      runner.infer(cachedObs, slot * MLP_INPUT_DIM, scratchAction);
+      runner.inferVector(cachedObs, slot * MLP_INPUT_DIM, scratchAction);
       return decodeMlpActionToQuantized(scratchAction, shipYaw);
     },
     dispose(): void {

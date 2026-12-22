@@ -27,9 +27,9 @@ fn step_tick_internal() {
 
   let dt = Clock.sim_dt[0]
   // 2. Hitstop freeze gate: keep transforms and projectile segments frozen
-  if Clock.freeze_ticks[0] > u32(0) {
+  if Match.freeze_ticks[0] > u32(0) {
     freeze_projectiles_prev()
-    Clock.freeze_ticks[0] -= u32(1)
+    Match.freeze_ticks[0] -= u32(1)
     Clock.real_dt[0] = dt
     Camera.shake[0] = max(0.0, Camera.shake[0] - Camera.shake_decay[0] * dt)
     return
@@ -44,7 +44,8 @@ fn step_tick_internal() {
   stage_sailing(dt)
   integrate_projectiles(dt)
   sync_poses_and_colliders()
-  resolve_solid_collisions(Match.arena_radius[0])
+  let _solid_contacts = resolve_solid_collisions()
+  let _bound_contacts = emit_circle_bounds_contacts(0.0, 0.0, Match.arena_radius[0])
   sweep_projectiles(dt)
   stage_contacts()
   stage_late_camera(dt)
@@ -126,7 +127,9 @@ pub action stage_render_instances(
 }
 
 pub fn get_clearance(x: f32, z: f32, r: f32) -> f32 {
-  return clearance_at(x, z, r, Match.arena_radius[0])
+  let obs_clr = clearance_at(x, 0.0, z, r)
+  let bound_clr = clearance_to_circle(x, z, r, 0.0, 0.0, Match.arena_radius[0])
+  return min(obs_clr, bound_clr)
 }
 
 pub fn get_ship_handle(slot: i32) -> Handle(Ships) {
@@ -166,7 +169,7 @@ fn mix_f32(h: u32, v: f32) -> u32 {
 pub fn state_hash() -> u32 {
   let mut h = hash_u32(Clock.tick[0])
   h = hash_u32(h ^ Clock.rng_state[0])
-  h = hash_u32(h ^ Clock.freeze_ticks[0])
+  h = hash_u32(h ^ Match.freeze_ticks[0])
   h = mix_f32(h, Clock.sim_time[0])
   h = mix_f32(h, Environment.storm[0])
   h = mix_f32(h, Environment.wind_angle[0])

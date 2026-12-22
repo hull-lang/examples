@@ -1,16 +1,11 @@
 // Pipeline construction, zero-alloc uniform packers, and 4x4 inversion for StormSceneRenderer.
 
 import { createRenderBindGroup } from "@hull-lang/sdk";
-import skyShader, {
-  SKY_ENTRY_BINDINGS as SKY_EB,
-  SKY_ENTRY_POINTS as SKY_EP,
-  SKY_STRUCT_SIZES as SKY_SIZES,
-} from "@hull-lang/engine/parts/atmosphere/sky";
-import oceanShader, {
-  OCEAN_ENTRY_BINDINGS as OCEAN_EB,
-  OCEAN_ENTRY_POINTS as OCEAN_EP,
-  OCEAN_STRUCT_SIZES as OCEAN_SIZES,
-} from "@hull-lang/engine/parts/water/ocean";
+import helmOceanShader, {
+  ENTRY_BINDINGS as OCEAN_EB,
+  ENTRY_POINTS as OCEAN_EP,
+  STRUCT_SIZES as OCEAN_SIZES,
+} from "./helm_ocean.hull?render";
 import { OCEAN_GRID_EXTENT, OCEAN_GRID_RES } from "./assets";
 import type { SceneExtractState } from "./extract";
 import type { HullProgram } from "../sim.hull?wasm";
@@ -29,14 +24,11 @@ export const SUN_Y = 0.24 / SUN_LEN;
 export const SUN_Z = 0.6 / SUN_LEN;
 
 export interface ScenePipelineBundle {
-  readonly skyUniformBuf: GPUBuffer;
   readonly oceanUniformBuf: GPUBuffer;
   readonly sceneUniformBuf: GPUBuffer;
-  readonly skyPipeline: GPURenderPipeline;
   readonly oceanPipeline: GPURenderPipeline;
   readonly shipsPipeline: GPURenderPipeline;
   readonly cutoutPipeline: GPURenderPipeline;
-  readonly skyBindGroup: GPUBindGroup;
   readonly oceanBindGroup: GPUBindGroup;
   readonly shipsBindGroup: GPUBindGroup;
   readonly cutoutBindGroup: GPUBindGroup;
@@ -92,20 +84,16 @@ export async function buildScenePipelines(
   res: ScenePipelineInputs,
 ): Promise<ScenePipelineBundle> {
   const owned: GPUBuffer[] = [];
-  let skyUniformBuf: GPUBuffer;
   let oceanUniformBuf: GPUBuffer;
   let sceneUniformBuf: GPUBuffer;
 
   try {
-    skyUniformBuf = device.createBuffer({ label: "helm-sky-uniforms", size: SKY_SIZES.SkyUniformsUniform, usage: BUF_UNIFORM | BUF_COPY_DST });
-    owned.push(skyUniformBuf);
-    oceanUniformBuf = device.createBuffer({ label: "helm-ocean-uniforms", size: OCEAN_SIZES.OceanUniformsUniform, usage: BUF_UNIFORM | BUF_COPY_DST });
+    oceanUniformBuf = device.createBuffer({ label: "helm-ocean-uniforms", size: OCEAN_SIZES.HelmOceanUniformsUniform, usage: BUF_UNIFORM | BUF_COPY_DST });
     owned.push(oceanUniformBuf);
     sceneUniformBuf = device.createBuffer({ label: "helm-scene-uniforms", size: SHIPS_SIZES.SceneUniformsUniform, usage: BUF_UNIFORM | BUF_COPY_DST });
     owned.push(sceneUniformBuf);
 
-    const skyMod = device.createShaderModule({ label: "helm-sky-shader", code: skyShader });
-    const oceanMod = device.createShaderModule({ label: "helm-ocean-shader", code: oceanShader });
+    const oceanMod = device.createShaderModule({ label: "helm-ocean-shader", code: helmOceanShader });
     const shipsMod = device.createShaderModule({ label: "helm-ships-shader", code: shipsShader });
 
     const makeShipsPipe = (label: string, fsEntry: string): Promise<GPURenderPipeline> =>
@@ -119,21 +107,12 @@ export async function buildScenePipelines(
         multisample: { count: msaaCount },
       });
 
-    const [skyPipeline, oceanPipeline, shipsPipeline, cutoutPipeline] = await Promise.all([
-      device.createRenderPipelineAsync({
-        label: "helm-sky-pipeline",
-        layout: "auto",
-        vertex: { module: skyMod, entryPoint: SKY_EP.vs_sky },
-        fragment: { module: skyMod, entryPoint: SKY_EP.fs_sky, targets: [{ format: targetFormat }] },
-        primitive: { topology: "triangle-list" },
-        depthStencil: { format: "depth24plus", depthWriteEnabled: false, depthCompare: "less-equal" },
-        multisample: { count: msaaCount },
-      }),
+    const [oceanPipeline, shipsPipeline, cutoutPipeline] = await Promise.all([
       device.createRenderPipelineAsync({
         label: "helm-ocean-pipeline",
         layout: "auto",
-        vertex: { module: oceanMod, entryPoint: OCEAN_EP.vs_ocean },
-        fragment: { module: oceanMod, entryPoint: OCEAN_EP.fs_ocean, targets: [{ format: targetFormat }] },
+        vertex: { module: oceanMod, entryPoint: OCEAN_EP.vs_helm_ocean },
+        fragment: { module: oceanMod, entryPoint: OCEAN_EP.fs_helm_ocean, targets: [{ format: targetFormat }] },
         primitive: { topology: "triangle-list", cullMode: "none" },
         depthStencil: { format: "depth24plus", depthWriteEnabled: true, depthCompare: "less" },
         multisample: { count: msaaCount },
@@ -142,13 +121,9 @@ export async function buildScenePipelines(
       makeShipsPipe("helm-ships-cutout-pipeline", SHIPS_EP.fs_ships_cutout),
     ]);
 
-    const skyBindGroup = createRenderBindGroup(
-      device, skyPipeline, SKY_EB.vs_sky, SKY_EB.fs_sky, 0,
-      { _tbl_SkyUniforms: skyUniformBuf }, { label: "helm-sky-bg" },
-    );
     const oceanBindGroup = createRenderBindGroup(
-      device, oceanPipeline, OCEAN_EB.vs_ocean, OCEAN_EB.fs_ocean, 0,
-      { _tbl_OceanUniforms: oceanUniformBuf }, { label: "helm-ocean-bg" },
+      device, oceanPipeline, OCEAN_EB.vs_helm_ocean, OCEAN_EB.fs_helm_ocean, 0,
+      { _tbl_HelmOceanUniforms: oceanUniformBuf }, { label: "helm-ocean-bg" },
     );
     const shipRes = {
       _tbl_SceneUniforms: sceneUniformBuf,
@@ -168,13 +143,12 @@ export async function buildScenePipelines(
 
     let disposed = false;
     return {
-      skyUniformBuf, oceanUniformBuf, sceneUniformBuf,
-      skyPipeline, oceanPipeline, shipsPipeline, cutoutPipeline,
-      skyBindGroup, oceanBindGroup, shipsBindGroup, cutoutBindGroup,
+      oceanUniformBuf, sceneUniformBuf,
+      oceanPipeline, shipsPipeline, cutoutPipeline,
+      oceanBindGroup, shipsBindGroup, cutoutBindGroup,
       dispose(): void {
         if (disposed) return;
         disposed = true;
-        skyUniformBuf.destroy();
         oceanUniformBuf.destroy();
         sceneUniformBuf.destroy();
       },
@@ -185,19 +159,6 @@ export async function buildScenePipelines(
     }
     throw err;
   }
-}
-
-export function packSkyUniforms(
-  out: Float32Array, invViewProj: Float32Array,
-  camX: number, camY: number, camZ: number,
-  simTime: number, storm: number, windAngle: number, lightning: number, isSrgb: number,
-): void {
-  // SkyUniformsUniform (128B): cam_pos@0, env0@4, env1@8, inv_view_proj@12, sun_dir@28
-  out[0] = camX; out[1] = camY; out[2] = camZ; out[3] = 1;
-  out[4] = simTime; out[5] = storm; out[6] = lightning; out[7] = isSrgb;
-  out[8] = windAngle; out[9] = camY; out[10] = 0; out[11] = 0;
-  out.set(invViewProj, 12);
-  out[28] = SUN_X; out[29] = SUN_Y; out[30] = SUN_Z; out[31] = 0;
 }
 
 export function packOceanUniforms(

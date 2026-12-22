@@ -267,7 +267,7 @@ export function runFeelAndMechanicsAudit(rt: SlabRuntime<SimHullProgram>): Mecha
 
   for (let t = 0; t < 45; t++) {
     const prevTick = rt.program.tables.Clock.tick[0] ?? 0;
-    const prevFreeze = rt.program.tables.Clock.freeze_ticks[0] ?? 0;
+    const prevFreeze = rt.program.tables.Match.freeze_ticks[0] ?? 0;
     rt.program.actions.set_input(0, 0, 1, 0, t === 0 ? BTN_RAM_BOOST : 0);
     rt.program.actions.set_input(1, 0, -1, 0, 0);
     rt.program.actions.step_tick();
@@ -282,7 +282,7 @@ export function runFeelAndMechanicsAudit(rt: SlabRuntime<SimHullProgram>): Mecha
     for (let c = 0; c < cLen; c++) {
       if ((rt.program.tables.Contacts.kind[c] ?? 0) === 1) sawRamContact = true;
     }
-    if (sawHitstopFreeze && (rt.program.tables.Clock.freeze_ticks[0] ?? 0) === 0) break;
+    if (sawHitstopFreeze && (rt.program.tables.Match.freeze_ticks[0] ?? 0) === 0) break;
   }
 
   const rammingPassed = sawRamCooldown && sawRamContact && (rt.program.tables.Ships.hp[1] ?? startEnemyHp) < startEnemyHp;

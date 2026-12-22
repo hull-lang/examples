@@ -73,16 +73,16 @@ export function extractSemanticSummary(rt: SlabRuntime<SimHullProgram>): Semanti
     clock: {
       tick: Number(clock["tick"] ?? 0),
       sim_time: Number(clock["sim_time"] ?? 0),
-      freeze_ticks: Number(clock["freeze_ticks"] ?? 0),
+      freeze_ticks: Number(match["freeze_ticks"] ?? 0),
     },
     episode: {
       done: Number(ep["done"] ?? 0),
       outcome: Number(ep["outcome"] ?? 0),
-      winner_team: Number(ep["winner_team"] ?? 255),
+      winner_team: Number(match["winner_team"] ?? 255),
       progress: Number(ep["progress"] ?? 0),
       score: Number(ep["score"] ?? 0),
-      damage_dealt: Number(ep["damage_dealt"] ?? 0),
-      damage_taken: Number(ep["damage_taken"] ?? 0),
+      damage_dealt: Number(match["damage_dealt"] ?? 0),
+      damage_taken: Number(match["damage_taken"] ?? 0),
     },
     match: {
       state: String(match["state"] ?? "Ready"),

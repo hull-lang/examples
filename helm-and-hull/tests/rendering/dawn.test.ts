@@ -94,6 +94,7 @@ function loadMegaBufAssets(): { manifest: unknown; megaBufBytes: Uint8Array } {
 describe("Offline WGSL verification across Helm & Hull .hull shader modules", () => {
   test("compiled render.wgsl modules pass hull check --wgsl --json with 0 diagnostics & 0 taps", () => {
     const shaders: ReadonlyArray<{ readonly rel: string; readonly target: "render" | "compute" }> = [
+      { rel: "render/helm_ocean.hull", target: "render" },
       { rel: "render/ships.hull", target: "render" },
       { rel: "render/vfx.hull", target: "render" },
     ];

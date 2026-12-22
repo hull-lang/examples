@@ -8,17 +8,17 @@ import { createDebugLinePass, type DebugLinePass } from "@hull-lang/engine/core/
 import { createCorePassTimer, type CorePassTimer } from "@hull-lang/engine/core/render/graph";
 import type { GbufferCameraPose, GbufferFrameExport } from "@hull-lang/engine/core/render/projection";
 import { createCoreRenderTargets, destroyCoreRenderTargets, type CoreRenderTargets } from "@hull-lang/engine/core/render/targets";
-import { SKY_STRUCT_SIZES as SKY_SIZES } from "@hull-lang/engine/parts/atmosphere/sky";
+import { createSkyPass, type SkyPass } from "@hull-lang/engine/parts/atmosphere/sky";
 import { createGpuParticlePool, type GpuParticlePool } from "@hull-lang/engine/parts/particles/pool";
-import { OCEAN_STRUCT_SIZES as OCEAN_SIZES } from "@hull-lang/engine/parts/water/ocean";
 import { HULL_LAYOUT, type HullLayout, type HullProgram } from "../sim.hull?wasm";
 import { createSceneGpuAssets, type SceneGpuAssets } from "./assets";
 import { createDebugDrawsBuilder, type DebugDrawsBuilder } from "./debug_draws";
 import { exportStormGbuffer } from "./export";
 import { createSceneExtractor, DRAW_SLOT_COUNT, OPAQUE_NON_SAIL_SLOTS, SAIL_DRAW_SLOT, type SceneExtractor } from "./extract";
+import { STRUCT_SIZES as OCEAN_SIZES } from "./helm_ocean.hull?render";
 import {
   buildScenePipelines, createPresentationFollowCamera, mat4InvertInto,
-  packOceanUniforms, packSceneUniforms, packSkyUniforms, resolvePresentationCamera,
+  packOceanUniforms, packSceneUniforms, resolvePresentationCamera,
   SUN_X, SUN_Y, SUN_Z, type ScenePipelineBundle,
 } from "./scene_passes";
 import { STRUCT_SIZES as SHIPS_SIZES } from "./ships.hull?render";
@@ -76,7 +76,7 @@ export async function createStormSceneRenderer(
   const cleanups: (() => void)[] = [];
   let assets: SceneGpuAssets, extractor: SceneExtractor, debugBuilder: DebugDrawsBuilder;
   let tableBuffers: TableBuffersHandle<"Transforms" | "Ships" | "HullSections" | "CullItems" | "RenderInstances">;
-  let culler: GpuFrustumCuller, pipelines: ScenePipelineBundle;
+  let culler: GpuFrustumCuller, pipelines: ScenePipelineBundle, skyPass: SkyPass;
   let vfxPool: GpuParticlePool, vfxEmitter: BattleVfxEmitter, vfxPass: StormVfxPass;
   let debugPass: DebugLinePass, passTimer: CorePassTimer, targets: CoreRenderTargets;
 
@@ -92,9 +92,13 @@ export async function createStormSceneRenderer(
       testFarPlane: false, label: "helm-gpu-cull",
     });
     cleanups.push(() => culler.dispose());
-    vfxPool = createGpuParticlePool({ device, label: "helm-vfx-pool" });
+    vfxPool = createGpuParticlePool({ device, killY: -4.0, label: "helm-vfx-pool" });
     cleanups.push(() => vfxPool.dispose());
     vfxEmitter = createBattleVfxEmitter(vfxPool);
+    skyPass = createSkyPass({
+      device, format: targetFormat, preset: "storm", msaaCount, depthFormat: "depth24plus", label: "helm-sky",
+    });
+    cleanups.push(() => skyPass.dispose());
     debugPass = createDebugLinePass({ device, targetFormat, sampleCount: msaaCount, depthFormat: "depth24plus", depthCompare: "always" });
     cleanups.push(() => debugPass.dispose());
     passTimer = createCorePassTimer(device, ["storm-vfx-compute", "storm-scene"]);
@@ -128,8 +132,9 @@ export async function createStormSceneRenderer(
   const viewMat = new Float32Array(16), projMat = new Float32Array(16);
   const viewProj = new Float32Array(16), invViewProj = new Float32Array(16);
   const camBasis = new Float32Array(9);
-  const skyData = new Float32Array(SKY_SIZES.SkyUniformsUniform / 4);
-  const oceanData = new Float32Array(OCEAN_SIZES.OceanUniformsUniform / 4);
+  const skyCamPos: [number, number, number] = [0, 0, 0];
+  const skyOverrides = { sunDir: [SUN_X, SUN_Y, SUN_Z] as const, rainStrength: 0.85, flash: 0, windAngle: 0, camHeightOverride: 0 };
+  const oceanData = new Float32Array(OCEAN_SIZES.HelmOceanUniformsUniform / 4);
   const sceneData = new Float32Array(SHIPS_SIZES.SceneUniformsUniform / 4);
 
   let colorAttachment: GPURenderPassColorAttachment | null = null;
@@ -214,8 +219,12 @@ export async function createStormSceneRenderer(
     const lPhase = Math.sin(simTime * 0.57) * Math.sin(simTime * 2.31) * Math.sin(simTime * 7.13);
     const lightning = lPhase > 0.94 ? ((lPhase - 0.94) / 0.06) * Math.min(ext.storm, 1.2) * 0.55 : 0;
 
-    packSkyUniforms(skyData, invViewProj, camX, camY, camZ, simTime, ext.storm, ext.windAngle, lightning, isSrgb);
-    device.queue.writeBuffer(pipelines.skyUniformBuf, 0, skyData.buffer, skyData.byteOffset, skyData.byteLength);
+    skyCamPos[0] = camX; skyCamPos[1] = camY; skyCamPos[2] = camZ;
+    skyOverrides.rainStrength = ext.storm;
+    skyOverrides.flash = lightning;
+    skyOverrides.windAngle = ext.windAngle;
+    skyOverrides.camHeightOverride = camY;
+    skyPass.update(invViewProj, skyCamPos, simTime, skyOverrides);
 
     packOceanUniforms(
       oceanData, viewProj, ext, camX, camY, camZ, tgtX, tgtZ, Match.arena_radius[0] ?? 145,
@@ -253,7 +262,7 @@ export async function createStormSceneRenderer(
     const compTs = passTimer.passWrites(0);
     if (compTs !== undefined) computePassDesc.timestampWrites = compTs;
     else delete computePassDesc.timestampWrites;
-    vfxPool.step(encoder, dt, Math.sin(ext.windAngle) * windSpd, Math.cos(ext.windAngle) * windSpd, ext.storm, simTime, computePassDesc);
+    vfxPool.step(encoder, dt, Math.sin(ext.windAngle) * windSpd, Math.cos(ext.windAngle) * windSpd, computePassDesc);
 
     if (colorAttachment === null) {
       colorAttachment = targets.msaaColorView !== null
@@ -292,9 +301,7 @@ export async function createStormSceneRenderer(
     pass.setIndexBuffer(assets.oceanIndexBuffer, "uint32");
     pass.drawIndexed(assets.oceanIndexCount, 1, 0, 0, 0);
 
-    pass.setPipeline(pipelines.skyPipeline);
-    pass.setBindGroup(0, pipelines.skyBindGroup);
-    pass.draw(3, 1, 0, 0);
+    skyPass.draw(pass);
 
     vfxPass.draw(pass);
     if (lastDebugLines > 0) debugPass.draw(pass);

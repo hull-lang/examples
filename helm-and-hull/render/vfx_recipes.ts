@@ -72,12 +72,12 @@ export function createBattleVfxEmitter(pool: GpuParticlePool): BattleVfxEmitter 
     ax: number, ay: number, az: number, len: number,
     vx: number, vy: number, vz: number, drag: number, gravity: number,
     life: number, r0: number, r1: number,
-    opacity: number, heat: number, soot: number, bias: number, delay: number,
+    opacity: number, heat: number, shade: number, bias: number, delay: number,
   ): void => {
     const growth = life > 0 ? (r1 - r0) / life : 0;
     const slot = pool.spawnRaw(
       x, y, z, r0, ax, ay, az, len, vx, vy, vz, drag, gravity, life, growth,
-      style, soot, opacity, heat, rand(), bias, delay,
+      style, shade, opacity, heat, rand(), bias, delay,
     );
     if (slot >= 0) lastSpawned += 1;
   };

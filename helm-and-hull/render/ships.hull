@@ -377,8 +377,9 @@ fn ship_shade_surface(
       wet_h = 0.45
       foam_h = 0.10
     }
-    if world_pos.y < 2.47 * wave_amp_scale(storm) + wet_h * 1.45 {
-      let above = world_pos.y - wave_height(world_pos.x, world_pos.z, sim_t, storm)
+    let wave_amp = helm_wave_amp(storm)
+    if world_pos.y < 2.47 * wave_amp + wet_h * 1.45 {
+      let above = world_pos.y - wave_height(world_pos.x, world_pos.z, sim_t, wave_amp)
       if above < wet_h * 1.45 {
         let wash = ship_noise21(Vec2((world_pos.x + world_pos.z) * 0.55 + sim_t * 0.4, (world_pos.x - world_pos.z) * 0.55 - sim_t * 0.3))
         let lace = ship_noise21(Vec2((world_pos.x + world_pos.z) * 2.3 - sim_t * 0.7, world_pos.y * 2.6 + (world_pos.x - world_pos.z) * 1.4))
@@ -425,7 +426,17 @@ fn ship_shade_surface(
   let fresnel = pow(1.0 - clamp(dot(n, view_dir), 0.0, 1.0), 3.2)
   let mut env = Vec3(0.0)
   if mat_id == u32(8) or mat_id == u32(4) or wet > 0.0 {
-    env = storm_reflection(reflect(-view_dir, n), sun_dir, storm, lightning, sim_t)
+    env = atmos_reflection(
+      reflect(-view_dir, n),
+      sun_dir,
+      Vec3(0.018, 0.028, 0.056),
+      Vec3(0.056, 0.082, 0.116),
+      Vec3(1.0, 0.405, 0.095),
+      Vec3(0.046, 0.062, 0.096),
+      storm,
+      lightning,
+      sim_t
+    )
   }
   if mat_id == u32(8) {
     let gilt = Vec3(1.0, 0.56, 0.17)
@@ -448,8 +459,17 @@ fn ship_shade_surface(
     + Vec3(1.70, 0.74, 0.22) * (fresnel * pow(to_sun, 4.0) * (0.25 + 0.75 * sun_wrap) * 0.55)
 
   let col = albedo * (amb_col + sun_col * ndotl + lamp) + sail_trans + spec + rim + glow
-  let horizon = storm_horizon(-view_dir, sun_dir, storm, lightning, sim_t)
-  return storm_output(mix(col, horizon, storm_fog(dist)), is_srgb, clip_xy)
+  let horizon = atmos_horizon(
+    -view_dir,
+    sun_dir,
+    Vec3(0.018, 0.028, 0.056),
+    Vec3(0.056, 0.082, 0.116),
+    Vec3(1.0, 0.405, 0.095),
+    storm,
+    lightning,
+    sim_t
+  )
+  return tonemap_output(mix(col, horizon, atmos_fog(dist, 18.0, 405.0, 1.0)), 1.10, is_srgb, clip_xy)
 }
 
 @vertex

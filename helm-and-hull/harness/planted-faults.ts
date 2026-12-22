@@ -101,7 +101,7 @@ async function runFault2DroppedCannonHit(baseMod: HelmHullModule): Promise<Fault
         outcome: rt.program.tables.Episode.outcome[0] ?? 0,
         shots: rt.program.tables.Match.total_shots[0] ?? 0,
         hits: rt.program.tables.Match.broadside_hits[0] ?? 0,
-        damageDealt: rt.program.tables.Episode.damage_dealt[0] ?? 0,
+        damageDealt: rt.program.tables.Match.damage_dealt[0] ?? 0,
       };
     } finally {
       rt.dispose();

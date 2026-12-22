@@ -1,0 +1,249 @@
+// Helm & Hull storm ocean shader composed cleanly over `@hull-lang/engine`'s
+// `parts/water/ocean.hull` (`ocean_surface_shade`) and `parts/atmosphere/sky.hull`
+// (`atmos_horizon`, `atmos_fog`, `tonemap_output`, `sun_break`).
+// Layers ship wakes + transom lantern spill, broadside aiming arc, and ember arena ring
+// with ZERO duplicated wave, foam, or Fresnel math.
+
+use "hull-engine/parts/water/ocean.hull"
+use "hull-engine/parts/atmosphere/sky.hull"
+
+uniform hull HelmOceanUniforms[1] {
+  // x: port_ready (0..1), y: stbd_ready (0..1), z: active_side (-1 port, 0 none, +1 stbd), w: aim_rel_yaw
+  aim0: Vec4
+  cam_pos: Vec4
+  // x: sim_time, y: storm, z: wind_angle, w: wind_speed
+  env0: Vec4
+  // x: lightning, y: is_srgb, z: player_alive (0/1), w: wake_count
+  flags0: Vec4
+  // x: grid_center_x, y: grid_center_z, z: grid_res (148 -> 149*149 indexed verts), w: grid_extent
+  grid0: Vec4
+  // x: player_x, y: player_z, z: player_yaw, w: arena_radius
+  player0: Vec4
+  sun_dir: Vec4
+  view_proj: Mat4
+  // Up to 4 closest ship wake descriptors: xy = ship pos, zw = ship fwd * speed_norm
+  wake0: Vec4
+  wake1: Vec4
+  wake2: Vec4
+  wake3: Vec4
+}
+
+@varying
+struct HelmOceanVsOut {
+  @builtin(position) clip_pos: Vec4
+  @location(0) world_pos: Vec3
+  @location(1) dist_cam: f32
+}
+
+@shared
+fn helm_ocean_wave_amp(storm: f32) -> f32 {
+  return 0.45 + 0.85 * clamp(storm, 0.0, 1.5)
+}
+
+@vertex
+fn vs_helm_ocean(@builtin(vertex_index) vi: u32, u: HelmOceanUniforms) -> HelmOceanVsOut {
+  let res = max(u32(u.grid0.z), u32(1))
+  let stride = res + u32(1)
+  let gx = vi % stride
+  let gz = vi / stride
+
+  let inv_res = 1.0 / f32(res)
+  let gu = f32(gx) * inv_res * 2.0 - 1.0
+  let gv = f32(gz) * inv_res * 2.0 - 1.0
+
+  // Non-linear radial distribution: fine waves near ships, vast 460 m horizon reach.
+  let extent = u.grid0.w
+  let sx = sign(gu) * (abs(gu) * 0.34 + gu * gu * 0.66) * extent
+  let sz = sign(gv) * (abs(gv) * 0.34 + gv * gv * 0.66) * extent
+
+  let wx = u.grid0.x + sx
+  let wz = u.grid0.y + sz
+  let wave_amp = helm_ocean_wave_amp(u.env0.y)
+  let wy = wave_height(wx, wz, u.env0.x, wave_amp)
+
+  let wp = Vec3(wx, wy, wz)
+  let clip_pos = u.view_proj * Vec4(wx, wy, wz, 1.0)
+  let dist_cam = length(wp - u.cam_pos.xyz)
+  return HelmOceanVsOut(clip_pos, wp, dist_cam)
+}
+
+@fragment
+fn fs_helm_ocean(fin: HelmOceanVsOut, u: HelmOceanUniforms) -> Vec4 {
+  let wp = fin.world_pos
+  let dist = fin.dist_cam
+  let sim_t = u.env0.x
+  let storm = u.env0.y
+  let wind_ang = u.env0.z
+  let wind_speed = u.env0.w
+  let flash = u.flags0.x
+  let is_srgb = u.flags0.y
+  let wake_count = u.flags0.w
+  let view = normalize(u.cam_pos.xyz - wp)
+  let sun = normalize(u.sun_dir.xyz)
+  // Unconditional derivative evaluation satisfies WGSL derivative_uniformity.
+  let pixel_angle = max(length(dpdx(view)), length(dpdy(view)))
+
+  let zenith_col = Vec3(0.018, 0.028, 0.056)
+  let horizon_base = Vec3(0.056, 0.082, 0.116)
+  let sun_tint = Vec3(1.0, 0.405, 0.095)
+  let horizon = atmos_horizon(-view, sun, zenith_col, horizon_base, sun_tint, storm, flash, sim_t)
+  let fog = atmos_fog(dist, 18.0, 405.0, 1.0)
+  if fog >= 1.0 {
+    return tonemap_output(horizon, 1.10, is_srgb, fin.clip_pos.xy)
+  }
+
+  let wave_amp = helm_ocean_wave_amp(storm)
+  let wh = wave_height(wp.x, wp.z, sim_t, wave_amp)
+  let wdx = wave_slope_x(wp.x, wp.z, sim_t, wave_amp)
+  let wdz = wave_slope_z(wp.x, wp.z, sim_t, wave_amp)
+  let swell = normalize(Vec3(-wdx, 1.0, -wdz))
+
+  // Base ocean body, Fresnel sky reflection, sun glitter, and whitecaps from engine `ocean_surface_shade`.
+  let shaded = ocean_surface_shade(
+    wp,
+    dist,
+    view,
+    sun,
+    pixel_angle,
+    sim_t,
+    wave_amp,
+    wh,
+    wdx,
+    wdz,
+    wind_ang,
+    wind_speed,
+    1.15,
+    Vec3(0.0030, 0.0090, 0.0205),
+    Vec3(0.0060, 0.0310, 0.0420),
+    Vec3(0.011, 0.158, 0.106),
+    1.0,
+    Vec3(0.58, 0.64, 0.70),
+    1.05,
+    Vec3(1.0, 0.64, 0.265),
+    1.0,
+    horizon,
+    zenith_col,
+    0.68,
+    0.72,
+    1.0,
+    flash
+  )
+  let mut col = shaded.rgb
+  let base_foam = shaded.w
+
+  // Lightweight footprint & local froth/chop values for Helm & Hull naval overlays.
+  let incidence = mix(abs(view.y), abs(dot(swell, view)), 0.84)
+  let pixel = dist * pixel_angle / pow(max(0.038, incidence), 0.70)
+  let chop_fade = (1.0 - smoothstep(0.37, 1.34, pixel)) * (1.0 - smoothstep(110.0, 260.0, dist))
+  let wind = Vec2(sin(wind_ang), cos(wind_ang))
+  let side = Vec2(wind.y, -wind.x)
+  let q = Vec2(dot(wp.xz, wind), dot(wp.xz, side))
+  let wind_t = sim_t * (0.62 + 0.027 * wind_speed)
+  let clump = water_chop(Vec2(q.x - wind_t * 1.30, q.y) * Vec2(0.30, 0.44)).x
+  let froth = 0.5 + (clump - 0.5) * 0.62 * chop_fade
+  let tilt = Vec2(-wdx, -wdz) * 0.22
+  let ndotv = clamp(dot(swell, view), 0.0, 1.0)
+  let ndotl = clamp(dot(swell, sun), 0.0, 1.0)
+  let fresnel = 0.02 + 0.68 * pow(1.0 - ndotv, 4.4)
+  let lit = sun_break(wp.xz, sim_t)
+
+  // 1. Ship wakes: bow curl, Kelvin V-arms, churned stern race, and transom lantern reflection.
+  let mut wake_foam: f32 = 0.0
+  let mut aerated: f32 = 0.0
+  let mut contact: f32 = 0.0
+  let mut lamp_spill: f32 = 0.0
+  if wake_count > 0.5 {
+    for wi in 0..4 {
+      if f32(wi) >= wake_count {
+        break
+      }
+      let mut wk = u.wake0
+      if wi == 1 {
+        wk = u.wake1
+      } else if wi == 2 {
+        wk = u.wake2
+      } else if wi == 3 {
+        wk = u.wake3
+      }
+      let speed = length(wk.zw)
+      if speed <= 0.03 {
+        continue
+      }
+      let fwd = wk.zw / max(speed, 0.0001)
+      let rel = wp.xz - wk.xy
+      let aft = 6.2 - dot(rel, fwd)
+      let lat = abs(dot(rel, Vec2(fwd.y, -fwd.x)))
+      if aft < -3.0 or aft > 60.0 or lat > 24.0 {
+        continue
+      }
+
+      let run = max(aft, 0.0)
+      let power = smoothstep(0.03, 0.45, speed)
+      let fade = 1.0 - smoothstep(14.0, 58.0, aft)
+      let wander = (clump - 0.5) * 1.3 * chop_fade
+
+      contact = max(contact, (1.0 - smoothstep(10.0, 12.6, aft)) * smoothstep(-0.4, 1.6, aft) * (1.0 - smoothstep(2.2, 3.5, lat)))
+
+      let arm_x = 0.55 + 2.15 * (1.0 - exp(-run * 0.42)) + max(run - 6.0, 0.0) * 0.27 + wander * smoothstep(3.0, 14.0, run)
+      let arm_d = (lat - arm_x) / (0.42 + run * 0.034)
+      let arm = exp(-arm_d * arm_d * select(1.3, 0.26, lat < arm_x)) * smoothstep(-0.8, 1.2, aft) * fade
+
+      let behind = max(aft - 10.6, 0.0)
+      let race_d = (lat + wander * 0.6) / (1.90 + behind * 0.075)
+      let race = exp(-race_d * race_d * race_d * race_d) * smoothstep(9.6, 12.0, aft)
+      let burst = water_bell(lat / 1.7) * water_bell((aft - 0.4) / 1.9)
+
+      let cover = clamp((arm * (0.46 + 0.44 * exp(-run * 0.070)) + race * 0.80 * exp(-behind * 0.045) + burst * 1.1) * power, 0.0, 0.88)
+      wake_foam = max(wake_foam, water_erode(cover, froth))
+      aerated = max(aerated, (race * exp(-behind * 0.026) + arm * 0.45) * power)
+
+      let lamp = rel + fwd * 9.4
+      lamp_spill = lamp_spill + exp(-dot(lamp, lamp) * 0.110)
+    }
+
+    let sun_xz = sun.xz / max(length(sun.xz), 0.0001)
+    let into_sun = max(dot(-view.xz, sun_xz), 0.0)
+    let foam_lit = Vec3(0.115, 0.158, 0.215) * (0.70 + 0.85 * froth)
+      + Vec3(0.90, 0.545, 0.285) * lit * clamp(ndotl * 1.2 + 0.08 * into_sun, 0.0, 1.0) * (0.55 + 0.75 * froth)
+      + Vec3(0.40, 0.54, 0.80) * flash
+    col = col * (1.0 - 0.45 * contact)
+      + Vec3(0.007, 0.050, 0.047) * clamp(aerated, 0.0, 1.0) * (0.6 + 0.8 * lit * ndotl)
+      + Vec3(0.62, 0.225, 0.045) * lamp_spill * (0.012 + 0.24 * fresnel) * (0.5 + clump)
+    col = mix(col, foam_lit, clamp(wake_foam, 0.0, 1.0) * 0.92)
+  }
+
+  let total_foam = max(base_foam, wake_foam)
+
+  // 2. World-space broadside aiming arc projected cleanly onto the choppy sea surface.
+  if u.flags0.z > 0.5 {
+    let delta = wp.xz - u.player0.xy + tilt * 1.5
+    let range_m = length(delta)
+    if range_m > 8.5 and range_m < 58.0 {
+      let yaw = u.player0.z
+      let fwd = Vec2(sin(yaw), cos(yaw))
+      let local_x = dot(delta, Vec2(fwd.y, -fwd.x))
+      let angle = abs(atan2(dot(delta, fwd), abs(local_x)))
+      let ready = select(u.aim0.x, u.aim0.y, local_x >= 0.0)
+      let active_side = select(0.0, 1.0, u.aim0.z * sign(local_x) > 0.5)
+      let sector = 1.0 - smoothstep(0.32, 0.36, angle)
+      let edge = water_bell((angle - 0.34) * range_m / (0.26 + pixel * 0.5))
+      let rings = 0.85 * water_bell((range_m - 48.0) / (0.42 + pixel * 0.5)) + 0.45 * water_bell((range_m - 26.0) / (0.28 + pixel * 0.5))
+      let range_fade = smoothstep(9.0, 15.0, range_m) * (1.0 - smoothstep(48.0, 57.0, range_m))
+      let pulse = mix(0.14 + 0.11 * sin(range_m * 1.15 - sim_t * 3.5), 1.0, ready)
+      let ink = (sector * (0.022 + rings) + 0.55 * edge)
+        * (0.35 + 0.95 * smoothstep(0.25, 0.70, froth))
+        * range_fade * pulse * (0.45 + 0.75 * active_side) * (1.0 - 0.7 * total_foam)
+      col = col + mix(Vec3(0.16, 0.40, 0.46), Vec3(1.0, 0.55, 0.17), ready * (0.35 + 0.65 * active_side)) * ink * 0.34
+    }
+  }
+
+  // 3. Arena boundary storm ring: ember squall line visible when the player approaches within 40 m.
+  let arena_r = u.player0.w
+  let warn = 1.0 - smoothstep(22.0, 40.0, arena_r - length(u.player0.xy))
+  if arena_r > 10.0 and warn > 0.0 {
+    let band = water_bell((length(wp.xz + tilt * 2.0) - arena_r) / (1.5 + pixel * 0.5))
+    col = col + Vec3(0.50, 0.150, 0.070) * band * (0.10 + 0.60 * froth) * warn
+  }
+
+  return tonemap_output(mix(col, horizon, fog), 1.10, is_srgb, fin.clip_pos.xy)
+}

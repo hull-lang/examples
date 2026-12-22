@@ -213,7 +213,7 @@ fn integrate_projectiles(dt: f32) {
 fn sweep_projectiles(dt: f32) {
   let sim_t = Clock.sim_time[0]
   let prev_t = max(0.0, sim_t - dt)
-  let storm = Environment.storm[0]
+  let wave_amp = helm_wave_amp(Environment.storm[0])
 
   let mut pi = i32(Projectiles.len) - 1
   if pi >= 256 {
@@ -263,8 +263,8 @@ fn sweep_projectiles(dt: f32) {
     }
 
     // Interpolated waterline crossing time t_water in [0, 1] (or 2.0 if above waves)
-    let wh_prev = wave_height(ox, oz, prev_t, storm)
-    let wh_next = wave_height(nx, nz, sim_t, storm)
+    let wh_prev = wave_height(ox, oz, prev_t, wave_amp)
+    let wh_next = wave_height(nx, nz, sim_t, wave_amp)
     let d_prev = oy - wh_prev
     let d_next = ny - wh_next
     let mut t_water: f32 = 2.0
@@ -278,13 +278,14 @@ fn sweep_projectiles(dt: f32) {
 
     // Resolve whichever happens FIRST: solid collider impact vs ocean splash
     if solid_kind != u32(0) and t_solid <= t_water {
-      push_contact(
+      let _stored = push_contact(
         ps,
         solid_owner,
         RayHit.px[0],
         RayHit.py[0],
         RayHit.pz[0],
         RayHit.nx[0],
+        RayHit.ny[0],
         RayHit.nz[0],
         Projectiles.damage[ps],
         solid_kind
@@ -292,7 +293,7 @@ fn sweep_projectiles(dt: f32) {
     } else if t_water <= 1.0 {
       let sx = ox + dx * t_water
       let sz = oz + dz * t_water
-      let sy = wave_height(sx, sz, sim_t, storm)
+      let sy = wave_height(sx, sz, sim_t, wave_amp)
       push_vfx(u32(4), sx, sy, sz, 0.0, 6.5, 0.0, 1.5, u32(4293918719))
       push_sound(u32(5), sx, sy, sz, 0.7, 1.0)
       remove_projectile_order(pi)

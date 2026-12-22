@@ -141,6 +141,8 @@ fn spawn_match_internal(seed: u32, ship_count: i32) {
   let sc = clamp(ship_count, 2, 32)
   core_reset_slab(seed, 0.016666668)
   rl_reset_slab()
+  init_wave_preset(u32(2))
+  init_buoyancy_defaults()
   let wave_t0 = core_rand_f32() * 60.0
   Clock.sim_time[0] = wave_t0
   populate_defs()
@@ -177,6 +179,10 @@ fn spawn_match_internal(seed: u32, ship_count: i32) {
   Match.ship_count[0] = sc
   Match.arena_radius[0] = StormDefs.arena_radius[preset]
   Match.max_ticks[0] = StormDefs.max_ticks[preset]
+  Match.freeze_ticks[0] = u32(0)
+  Match.damage_dealt[0] = 0.0
+  Match.damage_taken[0] = 0.0
+  Match.winner_team[0] = u32(255)
   Match.wave_slam_count[0] = u32(0)
   Match.broadside_hits[0] = u32(0)
   Match.total_shots[0] = u32(0)
@@ -249,7 +255,7 @@ fn spawn_match_internal(seed: u32, ship_count: i32) {
     let sx = if team == u32(0) { bx } else { -bx }
     let sz = bz
     let syaw: f32 = if team == u32(0) { 1.5707963 } else { -1.5707963 }
-    let sy = wave_height(sx, sz, wave_t0, Environment.storm[0])
+    let sy = wave_height(sx, sz, wave_t0, helm_wave_amp(Environment.storm[0]))
     let max_hp = ShipDefs.max_hp[def_id]
     let sec_hp = ShipDefs.section_hp[def_id]
 
