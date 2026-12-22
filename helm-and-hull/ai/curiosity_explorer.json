@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 2,
+  "name": "curiosity_explorer",
+  "mode": "curiosity",
+  "inferenceBackend": "wasm-simd128 (parts/nn/mlp_infer.hull)",
+  "simd128OpcodeCount": 20,
+  "architecture": {
+    "inputDim": 64,
+    "hiddenDim": 64,
+    "outputDim": 6,
+    "activation": "tanh",
+    "weightCount": 4550,
+    "byteLength": 18200
+  },
+  "weightsFile": "curiosity_explorer.bin",
+  "sha256": "ace2d78f62b702d75b35eeca7192da8e076f2e6e87349efb78c2d319f7fa87a9",
+  "trainedSeed": 20260702,
+  "generations": 100,
+  "population": 64,
+  "totalEpisodes": 19200,
+  "wallTimeSec": 12.68,
+  "summary": {
+    "episodes": 20,
+    "meanUniqueStates": 67.9,
+    "unionUniqueStates": 801,
+    "meanUniqueCells": 11.75,
+    "meanDistinctCombatEvents": 9.1,
+    "unionDistinctCombatEvents": 10,
+    "survivalRate": 0.2,
+    "nanOobCount": 0,
+    "softLockCount": 0
+  }
+}

@@ -1,0 +1,670 @@
+{
+  "schemaVersion": 2,
+  "name": "curiosity_explorer",
+  "mode": "curiosity",
+  "inferenceBackend": "wasm-simd128 (parts/nn/mlp_infer.hull)",
+  "simd128OpcodeCount": 20,
+  "architecture": {
+    "inputDim": 64,
+    "hiddenDim": 64,
+    "outputDim": 6,
+    "activation": "tanh",
+    "weightCount": 4550,
+    "byteLength": 18200
+  },
+  "weightsFile": "curiosity_explorer.bin",
+  "sha256": "ace2d78f62b702d75b35eeca7192da8e076f2e6e87349efb78c2d319f7fa87a9",
+  "trainedSeed": 20260702,
+  "generations": 100,
+  "population": 64,
+  "totalEpisodes": 19200,
+  "wallTimeSec": 12.68,
+  "summary": {
+    "episodes": 20,
+    "meanUniqueStates": 67.9,
+    "unionUniqueStates": 801,
+    "meanUniqueCells": 11.75,
+    "meanDistinctCombatEvents": 9.1,
+    "unionDistinctCombatEvents": 10,
+    "survivalRate": 0.2,
+    "nanOobCount": 0,
+    "softLockCount": 0
+  },
+  "totalTicks": 17103692,
+  "anomalies": {
+    "nanOrOob": 0,
+    "softLocks": 0
+  },
+  "history": [
+    {
+      "gen": 1,
+      "meanFitness": 160.66,
+      "metric": 25.3854,
+      "genMs": 250
+    },
+    {
+      "gen": 2,
+      "meanFitness": 212.47,
+      "metric": 42.0104,
+      "genMs": 121.3
+    },
+    {
+      "gen": 3,
+      "meanFitness": 238.62,
+      "metric": 47.3229,
+      "genMs": 132.4
+    },
+    {
+      "gen": 4,
+      "meanFitness": 245.94,
+      "metric": 47.8958,
+      "genMs": 125.3
+    },
+    {
+      "gen": 5,
+      "meanFitness": 251.3,
+      "metric": 49.4948,
+      "genMs": 120.9
+    },
+    {
+      "gen": 6,
+      "meanFitness": 263.67,
+      "metric": 54.875,
+      "genMs": 134.3
+    },
+    {
+      "gen": 7,
+      "meanFitness": 267.25,
+      "metric": 53.6042,
+      "genMs": 111.3
+    },
+    {
+      "gen": 8,
+      "meanFitness": 284.1,
+      "metric": 60.5729,
+      "genMs": 133.4
+    },
+    {
+      "gen": 9,
+      "meanFitness": 278.99,
+      "metric": 56.2708,
+      "genMs": 110.5
+    },
+    {
+      "gen": 10,
+      "meanFitness": 288.39,
+      "metric": 56.9427,
+      "genMs": 139.6,
+      "checkpointCells": 11.4,
+      "checkpointStates": 56.6,
+      "checkpointEvents": 8.8
+    },
+    {
+      "gen": 11,
+      "meanFitness": 281.08,
+      "metric": 54.0781,
+      "genMs": 115.7
+    },
+    {
+      "gen": 12,
+      "meanFitness": 311.42,
+      "metric": 63.7448,
+      "genMs": 125.9
+    },
+    {
+      "gen": 13,
+      "meanFitness": 288.67,
+      "metric": 57,
+      "genMs": 112.7
+    },
+    {
+      "gen": 14,
+      "meanFitness": 302.95,
+      "metric": 61.7083,
+      "genMs": 123
+    },
+    {
+      "gen": 15,
+      "meanFitness": 296.89,
+      "metric": 58.9635,
+      "genMs": 118
+    },
+    {
+      "gen": 16,
+      "meanFitness": 291.61,
+      "metric": 56.776,
+      "genMs": 120.2
+    },
+    {
+      "gen": 17,
+      "meanFitness": 294.1,
+      "metric": 58.849,
+      "genMs": 113.8
+    },
+    {
+      "gen": 18,
+      "meanFitness": 301.61,
+      "metric": 61.4063,
+      "genMs": 128.7
+    },
+    {
+      "gen": 19,
+      "meanFitness": 302.78,
+      "metric": 64.1979,
+      "genMs": 131.8
+    },
+    {
+      "gen": 20,
+      "meanFitness": 305.84,
+      "metric": 61.0417,
+      "genMs": 137.5,
+      "checkpointCells": 11.2,
+      "checkpointStates": 59.9,
+      "checkpointEvents": 8.3
+    },
+    {
+      "gen": 21,
+      "meanFitness": 295.98,
+      "metric": 59.3125,
+      "genMs": 107
+    },
+    {
+      "gen": 22,
+      "meanFitness": 325.7,
+      "metric": 68.4948,
+      "genMs": 128.4
+    },
+    {
+      "gen": 23,
+      "meanFitness": 293.78,
+      "metric": 56.6875,
+      "genMs": 108.6
+    },
+    {
+      "gen": 24,
+      "meanFitness": 323.71,
+      "metric": 66.599,
+      "genMs": 128.2
+    },
+    {
+      "gen": 25,
+      "meanFitness": 299.84,
+      "metric": 61.224,
+      "genMs": 109.5
+    },
+    {
+      "gen": 26,
+      "meanFitness": 318.97,
+      "metric": 67.7292,
+      "genMs": 134.5
+    },
+    {
+      "gen": 27,
+      "meanFitness": 318.39,
+      "metric": 67.2031,
+      "genMs": 120.9
+    },
+    {
+      "gen": 28,
+      "meanFitness": 321.86,
+      "metric": 67.4062,
+      "genMs": 131.1
+    },
+    {
+      "gen": 29,
+      "meanFitness": 287.21,
+      "metric": 56.6667,
+      "genMs": 111.9
+    },
+    {
+      "gen": 30,
+      "meanFitness": 322.32,
+      "metric": 67.5729,
+      "genMs": 137,
+      "checkpointCells": 10.3,
+      "checkpointStates": 57.4,
+      "checkpointEvents": 9
+    },
+    {
+      "gen": 31,
+      "meanFitness": 268.67,
+      "metric": 49.1823,
+      "genMs": 90.3
+    },
+    {
+      "gen": 32,
+      "meanFitness": 293.77,
+      "metric": 56.9896,
+      "genMs": 104.4
+    },
+    {
+      "gen": 33,
+      "meanFitness": 304.58,
+      "metric": 61.7917,
+      "genMs": 117.6
+    },
+    {
+      "gen": 34,
+      "meanFitness": 337.46,
+      "metric": 71.8958,
+      "genMs": 134.8
+    },
+    {
+      "gen": 35,
+      "meanFitness": 305.67,
+      "metric": 63.2917,
+      "genMs": 118
+    },
+    {
+      "gen": 36,
+      "meanFitness": 335.57,
+      "metric": 72.0208,
+      "genMs": 128.4
+    },
+    {
+      "gen": 37,
+      "meanFitness": 307.38,
+      "metric": 63.4792,
+      "genMs": 147.1
+    },
+    {
+      "gen": 38,
+      "meanFitness": 320.84,
+      "metric": 67.724,
+      "genMs": 130
+    },
+    {
+      "gen": 39,
+      "meanFitness": 307.93,
+      "metric": 62.4635,
+      "genMs": 118.3
+    },
+    {
+      "gen": 40,
+      "meanFitness": 298.13,
+      "metric": 60.0938,
+      "genMs": 128.3,
+      "checkpointCells": 11.6,
+      "checkpointStates": 64.5,
+      "checkpointEvents": 8.8
+    },
+    {
+      "gen": 41,
+      "meanFitness": 312.86,
+      "metric": 64.8125,
+      "genMs": 113.3
+    },
+    {
+      "gen": 42,
+      "meanFitness": 332.96,
+      "metric": 72.1406,
+      "genMs": 136.4
+    },
+    {
+      "gen": 43,
+      "meanFitness": 308.47,
+      "metric": 63.2917,
+      "genMs": 122
+    },
+    {
+      "gen": 44,
+      "meanFitness": 318.38,
+      "metric": 64.3021,
+      "genMs": 135.4
+    },
+    {
+      "gen": 45,
+      "meanFitness": 309.13,
+      "metric": 65.1719,
+      "genMs": 123.4
+    },
+    {
+      "gen": 46,
+      "meanFitness": 337.53,
+      "metric": 71.2396,
+      "genMs": 128.2
+    },
+    {
+      "gen": 47,
+      "meanFitness": 305.47,
+      "metric": 64.0677,
+      "genMs": 123.9
+    },
+    {
+      "gen": 48,
+      "meanFitness": 320.17,
+      "metric": 66.9688,
+      "genMs": 121.5
+    },
+    {
+      "gen": 49,
+      "meanFitness": 322.95,
+      "metric": 69.5781,
+      "genMs": 123.9
+    },
+    {
+      "gen": 50,
+      "meanFitness": 327.82,
+      "metric": 69.1146,
+      "genMs": 118.8,
+      "checkpointCells": 11.9,
+      "checkpointStates": 66.8,
+      "checkpointEvents": 8.5
+    },
+    {
+      "gen": 51,
+      "meanFitness": 292.09,
+      "metric": 57.6146,
+      "genMs": 117.3
+    },
+    {
+      "gen": 52,
+      "meanFitness": 345.62,
+      "metric": 75.7812,
+      "genMs": 141.1
+    },
+    {
+      "gen": 53,
+      "meanFitness": 326,
+      "metric": 69.2552,
+      "genMs": 123.6
+    },
+    {
+      "gen": 54,
+      "meanFitness": 299.73,
+      "metric": 58.75,
+      "genMs": 112.5
+    },
+    {
+      "gen": 55,
+      "meanFitness": 325.96,
+      "metric": 69.7344,
+      "genMs": 130.1
+    },
+    {
+      "gen": 56,
+      "meanFitness": 335.49,
+      "metric": 75.0469,
+      "genMs": 132.2
+    },
+    {
+      "gen": 57,
+      "meanFitness": 314.04,
+      "metric": 65.8229,
+      "genMs": 117.3
+    },
+    {
+      "gen": 58,
+      "meanFitness": 327.15,
+      "metric": 69.6406,
+      "genMs": 130.5
+    },
+    {
+      "gen": 59,
+      "meanFitness": 327.88,
+      "metric": 69.5417,
+      "genMs": 116
+    },
+    {
+      "gen": 60,
+      "meanFitness": 332.81,
+      "metric": 71.6354,
+      "genMs": 122.9,
+      "checkpointCells": 12.1,
+      "checkpointStates": 68.8,
+      "checkpointEvents": 9.3
+    },
+    {
+      "gen": 61,
+      "meanFitness": 327.28,
+      "metric": 68.4427,
+      "genMs": 135.7
+    },
+    {
+      "gen": 62,
+      "meanFitness": 350.06,
+      "metric": 78.8438,
+      "genMs": 135.8
+    },
+    {
+      "gen": 63,
+      "meanFitness": 326.53,
+      "metric": 69.5885,
+      "genMs": 117
+    },
+    {
+      "gen": 64,
+      "meanFitness": 353.23,
+      "metric": 78.5781,
+      "genMs": 140.1
+    },
+    {
+      "gen": 65,
+      "meanFitness": 310.34,
+      "metric": 62.4688,
+      "genMs": 116
+    },
+    {
+      "gen": 66,
+      "meanFitness": 329.7,
+      "metric": 70.1458,
+      "genMs": 148.7
+    },
+    {
+      "gen": 67,
+      "meanFitness": 305.9,
+      "metric": 61.0573,
+      "genMs": 131.1
+    },
+    {
+      "gen": 68,
+      "meanFitness": 341.32,
+      "metric": 74.6562,
+      "genMs": 142
+    },
+    {
+      "gen": 69,
+      "meanFitness": 315.63,
+      "metric": 66.3698,
+      "genMs": 140.5
+    },
+    {
+      "gen": 70,
+      "meanFitness": 326.11,
+      "metric": 69.1146,
+      "genMs": 138.5,
+      "checkpointCells": 12,
+      "checkpointStates": 69,
+      "checkpointEvents": 9
+    },
+    {
+      "gen": 71,
+      "meanFitness": 327.71,
+      "metric": 69.2969,
+      "genMs": 120.2
+    },
+    {
+      "gen": 72,
+      "meanFitness": 352.87,
+      "metric": 77.6406,
+      "genMs": 137.1
+    },
+    {
+      "gen": 73,
+      "meanFitness": 306.68,
+      "metric": 62.2344,
+      "genMs": 118.3
+    },
+    {
+      "gen": 74,
+      "meanFitness": 345.5,
+      "metric": 75.1615,
+      "genMs": 139.6
+    },
+    {
+      "gen": 75,
+      "meanFitness": 320.02,
+      "metric": 66.9479,
+      "genMs": 119.7
+    },
+    {
+      "gen": 76,
+      "meanFitness": 367.2,
+      "metric": 82.9479,
+      "genMs": 144
+    },
+    {
+      "gen": 77,
+      "meanFitness": 315.14,
+      "metric": 68.0625,
+      "genMs": 109
+    },
+    {
+      "gen": 78,
+      "meanFitness": 356.74,
+      "metric": 83.2865,
+      "genMs": 131.7
+    },
+    {
+      "gen": 79,
+      "meanFitness": 301.8,
+      "metric": 64.0729,
+      "genMs": 113.2
+    },
+    {
+      "gen": 80,
+      "meanFitness": 347.48,
+      "metric": 80.5625,
+      "genMs": 133.9,
+      "checkpointCells": 10.9,
+      "checkpointStates": 67.1,
+      "checkpointEvents": 9
+    },
+    {
+      "gen": 81,
+      "meanFitness": 320.37,
+      "metric": 70.8281,
+      "genMs": 112.7
+    },
+    {
+      "gen": 82,
+      "meanFitness": 349.46,
+      "metric": 82.3646,
+      "genMs": 125.8
+    },
+    {
+      "gen": 83,
+      "meanFitness": 319.61,
+      "metric": 70.4375,
+      "genMs": 132.1
+    },
+    {
+      "gen": 84,
+      "meanFitness": 339.95,
+      "metric": 78.5052,
+      "genMs": 129.6
+    },
+    {
+      "gen": 85,
+      "meanFitness": 337.81,
+      "metric": 76.4635,
+      "genMs": 115.8
+    },
+    {
+      "gen": 86,
+      "meanFitness": 358.47,
+      "metric": 84.9219,
+      "genMs": 127
+    },
+    {
+      "gen": 87,
+      "meanFitness": 335.89,
+      "metric": 74.1667,
+      "genMs": 117.8
+    },
+    {
+      "gen": 88,
+      "meanFitness": 331.16,
+      "metric": 76.5781,
+      "genMs": 128.4
+    },
+    {
+      "gen": 89,
+      "meanFitness": 326.3,
+      "metric": 71.6927,
+      "genMs": 119.9
+    },
+    {
+      "gen": 90,
+      "meanFitness": 343.49,
+      "metric": 77.4479,
+      "genMs": 118.7,
+      "checkpointCells": 11.3,
+      "checkpointStates": 67,
+      "checkpointEvents": 9.2
+    },
+    {
+      "gen": 91,
+      "meanFitness": 339.16,
+      "metric": 76.4583,
+      "genMs": 120.8
+    },
+    {
+      "gen": 92,
+      "meanFitness": 362.62,
+      "metric": 86.3281,
+      "genMs": 135.2
+    },
+    {
+      "gen": 93,
+      "meanFitness": 331.46,
+      "metric": 72.3438,
+      "genMs": 113.2
+    },
+    {
+      "gen": 94,
+      "meanFitness": 349.22,
+      "metric": 81.3646,
+      "genMs": 137.9
+    },
+    {
+      "gen": 95,
+      "meanFitness": 351.26,
+      "metric": 81.8854,
+      "genMs": 120.2
+    },
+    {
+      "gen": 96,
+      "meanFitness": 358.98,
+      "metric": 82.6406,
+      "genMs": 131.9
+    },
+    {
+      "gen": 97,
+      "meanFitness": 323.3,
+      "metric": 69.5729,
+      "genMs": 108.1
+    },
+    {
+      "gen": 98,
+      "meanFitness": 360.48,
+      "metric": 83.0677,
+      "genMs": 128.2
+    },
+    {
+      "gen": 99,
+      "meanFitness": 338.58,
+      "metric": 79.6563,
+      "genMs": 114
+    },
+    {
+      "gen": 100,
+      "meanFitness": 363.41,
+      "metric": 85.1406,
+      "genMs": 136.2,
+      "checkpointCells": 11,
+      "checkpointStates": 69.6,
+      "checkpointEvents": 9.2
+    }
+  ]
+}

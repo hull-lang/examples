@@ -1,0 +1,304 @@
+// Ballistic broadside firing, swept collider vs waterline ordering, and hitstop freeze sync.
+
+use "hull-engine/core/slab.hull"
+use "hull-engine/core/physics.hull"
+use "hull-engine/parts/water/surface.hull"
+use "../content/defs.hull"
+use "./schema.hull"
+use "./transitions.hull"
+
+fn reset_projectiles() {
+  for i in 0..256 {
+    Projectiles.order[i] = u32(0)
+    Projectiles.self_handle[i] = u32(0)
+    Projectiles.alive[i] = u32(0)
+    Projectiles.kind[i] = ProjKind.RoundShot
+    Projectiles.owner[i] = u32(0)
+    Projectiles.owner_slot[i] = u32(0)
+    Projectiles.shooter_collider[i] = -1
+    Projectiles.team[i] = u32(0)
+    Projectiles.x[i] = 0.0
+    Projectiles.y[i] = 0.0
+    Projectiles.z[i] = 0.0
+    Projectiles.prev_x[i] = 0.0
+    Projectiles.prev_y[i] = 0.0
+    Projectiles.prev_z[i] = 0.0
+    Projectiles.vx[i] = 0.0
+    Projectiles.vy[i] = 0.0
+    Projectiles.vz[i] = 0.0
+    Projectiles.damage[i] = 0.0
+    Projectiles.life[i] = 0.0
+  }
+  Projectiles.len = u32(0)
+}
+
+fn remove_projectile_order(order_idx: i32) {
+  let len = i32(Projectiles.len)
+  if order_idx < 0 or order_idx >= len or len > 256 {
+    return
+  }
+  let ps = i32(Projectiles.order[order_idx]) & 255
+  Projectiles.alive[ps] = u32(0)
+  Projectiles.life[ps] = 0.0
+  let last = len - 1
+  if order_idx != last {
+    Projectiles.order[order_idx] = Projectiles.order[last]
+  }
+  Projectiles.order[last] = u32(0)
+  Projectiles.len = u32(last)
+}
+
+fn remove_projectile_slot(ps: i32) {
+  if ps < 0 or ps >= 256 {
+    return
+  }
+  let mut len = i32(Projectiles.len)
+  if len > 256 {
+    len = 256
+  }
+  for i in 0..len {
+    if (i32(Projectiles.order[i]) & 255) == ps {
+      remove_projectile_order(i)
+      return
+    }
+  }
+  Projectiles.alive[ps] = u32(0)
+}
+
+fn alloc_projectile_slot() -> i32 {
+  let len = i32(Projectiles.len)
+  if len < 256 {
+    for s in 0..256 {
+      if Projectiles.alive[s] == u32(0) {
+        Projectiles.order[len] = u32(s)
+        Projectiles.len = u32(len + 1)
+        Projectiles.alive[s] = u32(1)
+        return s
+      }
+    }
+  }
+  // Table full: recycle oldest active entry in order[0]
+  let recycled = i32(Projectiles.order[0]) & 255
+  Projectiles.alive[recycled] = u32(1)
+  return recycled
+}
+
+// Keep projectile segments frozen during hitstop so rays are never replayed.
+fn freeze_projectiles_prev() {
+  let mut n = i32(Projectiles.len)
+  if n > 256 {
+    n = 256
+  }
+  for i in 0..n {
+    let ps = i32(Projectiles.order[i]) & 255
+    Projectiles.prev_x[ps] = Projectiles.x[ps]
+    Projectiles.prev_y[ps] = Projectiles.y[ps]
+    Projectiles.prev_z[ps] = Projectiles.z[ps]
+  }
+}
+
+fn fire_broadside(raw_slot: i32, side_sign: f32, aim_yaw: f32) {
+  if raw_slot < 0 or raw_slot >= 32 {
+    return
+  }
+  let slot = raw_slot & 31
+  let def_id = i32(Ships.def_id[slot]) & 3
+  let c_id = ShipDefs.cannon_def_id[def_id] & 3
+  let count = ShipDefs.broadside_count[def_id]
+  let m_speed = CannonDefs.muzzle_speed[c_id]
+  let dmg = CannonDefs.damage[c_id]
+  let spread = CannonDefs.spread_rad[c_id]
+  let elev = CannonDefs.elev_vy[c_id]
+  let recoil = CannonDefs.recoil_heel[c_id]
+  let half_len = ShipDefs.half_len[def_id]
+  let half_beam = ShipDefs.half_beam[def_id]
+
+  let syaw = Ships.yaw[slot]
+  let fx = sin(syaw)
+  let fz = cos(syaw)
+  let rx = cos(syaw) * side_sign
+  let rz = -sin(syaw) * side_sign
+
+  let base_fire_yaw = atan2(rx, rz)
+  let aim_delta = clamp(wrap_angle(aim_yaw - base_fire_yaw), -0.32, 0.32)
+  let fire_yaw = base_fire_yaw + aim_delta
+
+  let owner_h = Ships.self_h[slot]
+  let team = Ships.team[slot]
+  let shooter_col = Ships.collider_idx[slot]
+  let side_idx = if side_sign < 0.0 {
+    0
+  } else {
+    1
+  }
+  let bidx = (slot * 2 + side_idx) & 63
+
+  for k in 0..count {
+    let frac = if count > 1 {
+      f32(k) / f32(count - 1) - 0.5
+    } else {
+      0.0
+    }
+    let along = frac * (half_len * 1.15)
+    let jitter_yaw = (core_rand_f32() - 0.5) * 2.0 * spread
+    let jitter_spd = 0.96 + core_rand_f32() * 0.08
+    let shot_yaw = fire_yaw + jitter_yaw
+    let sdx = sin(shot_yaw)
+    let sdz = cos(shot_yaw)
+
+    let mx = Ships.x[slot] + fx * along + rx * (half_beam + 0.55)
+    let my = Ships.y[slot] + 2.15
+    let mz = Ships.z[slot] + fz * along + rz * (half_beam + 0.55)
+
+    let ps = alloc_projectile_slot()
+    Projectiles.self_handle[ps] = u32(ps + 1)
+    Projectiles.kind[ps] = ProjKind.RoundShot
+    Projectiles.owner[ps] = owner_h
+    Projectiles.owner_slot[ps] = u32(slot)
+    Projectiles.shooter_collider[ps] = shooter_col
+    Projectiles.team[ps] = team
+    Projectiles.x[ps] = mx
+    Projectiles.y[ps] = my
+    Projectiles.z[ps] = mz
+    Projectiles.prev_x[ps] = mx
+    Projectiles.prev_y[ps] = my
+    Projectiles.prev_z[ps] = mz
+    Projectiles.vx[ps] = Ships.vx[slot] * 0.35 + sdx * m_speed * jitter_spd
+    Projectiles.vy[ps] = elev + (core_rand_f32() - 0.5) * 0.8
+    Projectiles.vz[ps] = Ships.vz[slot] * 0.35 + sdz * m_speed * jitter_spd
+    Projectiles.damage[ps] = dmg
+    Projectiles.life[ps] = 4.2
+    Match.total_shots[0] += u32(1)
+    Cannons.shots_fired[bidx] += u32(1)
+
+    push_vfx(u32(1), mx, my, mz, sdx * 6.0, 1.4, sdz * 6.0, 1.25, u32(4283400191))
+  }
+
+  Ships.heel_vel[slot] -= side_sign * recoil * 4.5
+  push_sound(
+    u32(1),
+    Ships.x[slot],
+    Ships.y[slot] + 1.5,
+    Ships.z[slot],
+    0.95,
+    0.92 + core_rand_f32() * 0.16
+  )
+  if slot == 0 {
+    Camera.shake[0] = min(Camera.shake[0] + 0.22, 1.2)
+  }
+}
+
+// Integrate projectile kinematics ONLY; swept solid vs waterline ordering happens in sweep_projectiles.
+fn integrate_projectiles(dt: f32) {
+  let mut n = i32(Projectiles.len)
+  if n > 256 {
+    n = 256
+  }
+  for i in 0..n {
+    let ps = i32(Projectiles.order[i]) & 255
+    Projectiles.prev_x[ps] = Projectiles.x[ps]
+    Projectiles.prev_y[ps] = Projectiles.y[ps]
+    Projectiles.prev_z[ps] = Projectiles.z[ps]
+
+    Projectiles.vy[ps] -= 14.5 * dt
+    Projectiles.x[ps] += Projectiles.vx[ps] * dt
+    Projectiles.y[ps] += Projectiles.vy[ps] * dt
+    Projectiles.z[ps] += Projectiles.vz[ps] * dt
+    Projectiles.life[ps] -= dt
+  }
+}
+
+// Swept segment raycast against exact collider_idx (excluding only shooter_collider)
+// ordered strictly against interpolated water-surface crossing time t_water.
+fn sweep_projectiles(dt: f32) {
+  let sim_t = Clock.sim_time[0]
+  let prev_t = max(0.0, sim_t - dt)
+  let storm = Environment.storm[0]
+
+  let mut pi = i32(Projectiles.len) - 1
+  if pi >= 256 {
+    pi = 255
+  }
+  while pi >= 0 {
+    let ps = i32(Projectiles.order[pi]) & 255
+    let ox = Projectiles.prev_x[ps]
+    let oy = Projectiles.prev_y[ps]
+    let oz = Projectiles.prev_z[ps]
+    let nx = Projectiles.x[ps]
+    let ny = Projectiles.y[ps]
+    let nz = Projectiles.z[ps]
+    let dx = nx - ox
+    let dy = ny - oy
+    let dz = nz - oz
+
+    let hit_col = raycast_collider_hit(
+      ox,
+      oy,
+      oz,
+      dx,
+      dy,
+      dz,
+      1.0,
+      u32(3),
+      Projectiles.shooter_collider[ps]
+    )
+
+    let mut solid_kind: u32 = u32(0)
+    let mut solid_owner: i32 = -1
+    let mut t_solid: f32 = 2.0
+    if hit_col >= 0 and hit_col < 2048 {
+      let layer = Colliders.layer[hit_col]
+      let target_owner = RayHit.owner_idx[0]
+      if (layer & u32(1)) != u32(0) and target_owner >= 0 and target_owner < 32 {
+        if Ships.team[target_owner] != Projectiles.team[ps] {
+          solid_kind = u32(4)
+          solid_owner = target_owner
+          t_solid = RayHit.t[0]
+        }
+      } else if (layer & u32(2)) != u32(0) {
+        solid_kind = u32(5)
+        solid_owner = target_owner
+        t_solid = RayHit.t[0]
+      }
+    }
+
+    // Interpolated waterline crossing time t_water in [0, 1] (or 2.0 if above waves)
+    let wh_prev = wave_height(ox, oz, prev_t, storm)
+    let wh_next = wave_height(nx, nz, sim_t, storm)
+    let d_prev = oy - wh_prev
+    let d_next = ny - wh_next
+    let mut t_water: f32 = 2.0
+    if d_next <= 0.0 {
+      if d_prev <= 0.0 {
+        t_water = 0.0
+      } else {
+        t_water = clamp(d_prev / max(d_prev - d_next, 0.0001), 0.0, 1.0)
+      }
+    }
+
+    // Resolve whichever happens FIRST: solid collider impact vs ocean splash
+    if solid_kind != u32(0) and t_solid <= t_water {
+      push_contact(
+        ps,
+        solid_owner,
+        RayHit.px[0],
+        RayHit.py[0],
+        RayHit.pz[0],
+        RayHit.nx[0],
+        RayHit.nz[0],
+        Projectiles.damage[ps],
+        solid_kind
+      )
+    } else if t_water <= 1.0 {
+      let sx = ox + dx * t_water
+      let sz = oz + dz * t_water
+      let sy = wave_height(sx, sz, sim_t, storm)
+      push_vfx(u32(4), sx, sy, sz, 0.0, 6.5, 0.0, 1.5, u32(4293918719))
+      push_sound(u32(5), sx, sy, sz, 0.7, 1.0)
+      remove_projectile_order(pi)
+    } else if Projectiles.life[ps] <= 0.0 {
+      remove_projectile_order(pi)
+    }
+    pi -= 1
+  }
+}

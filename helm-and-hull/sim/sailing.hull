@@ -1,0 +1,189 @@
+// Wind propulsion, helm steering, banking heel, 4-point wave buoyancy, and floating debris.
+
+use "hull-engine/core/slab.hull"
+use "hull-engine/core/physics.hull"
+use "hull-engine/parts/water/surface.hull"
+use "hull-engine/parts/water/buoyancy.hull"
+use "../content/defs.hull"
+use "./schema.hull"
+use "./transitions.hull"
+
+fn sail_wind_efficiency(ship_yaw: f32, wind_angle: f32) -> f32 {
+  let rel = abs(wrap_angle(ship_yaw - wind_angle))
+  // Broad reach (~0.95 rad) peaks at 1.18; upwind floors cleanly at 0.58.
+  let reach_bonus = 0.24 * exp(-((rel - 0.95) * (rel - 0.95)) * 1.4)
+  let base = 0.94 - 0.36 * clamp((rel - 1.55) / 1.6, 0.0, 1.0)
+  return clamp(base + reach_bonus, 0.58, 1.18)
+}
+
+fn stage_sailing(dt: f32) {
+  let sim_t = Clock.sim_time[0]
+  let storm = Environment.storm[0]
+  let wind_ang = Environment.wind_angle[0]
+  let wind_spd = Environment.wind_speed[0]
+  let wind_x = sin(wind_ang) * wind_spd
+  let wind_z = cos(wind_ang) * wind_spd
+
+  let mut n = i32(Ships.len)
+  if n > 32 {
+    n = 32
+  }
+  for i in 0..n {
+    let slot = i32(Ships.order[i]) & 31
+    let def_id = i32(Ships.def_id[slot]) & 3
+    let half_len = ShipDefs.half_len[def_id]
+    let half_beam = ShipDefs.half_beam[def_id]
+
+    match Ships.status[slot] {
+      ShipStatus.Active => {
+        let max_spd = ShipDefs.max_speed[def_id]
+        let accel = ShipDefs.accel[def_id]
+        let turn_rate = ShipDefs.turn_rate[def_id]
+        let heel_fac = ShipDefs.heel_factor[def_id]
+
+        let rudder = clamp(Input.axis_x[slot], -1.0, 1.0)
+        let yaw = Ships.yaw[slot]
+        let fx = sin(yaw)
+        let fz = cos(yaw)
+        let rx = cos(yaw)
+        let rz = -sin(yaw)
+
+        let v_fwd = Ships.vx[slot] * fx + Ships.vz[slot] * fz
+        let v_lat = Ships.vx[slot] * rx + Ships.vz[slot] * rz
+
+        let speed_ratio = clamp(abs(v_fwd) / max(max_spd, 1.0), 0.0, 1.0)
+        let turn_auth = 0.58 + 0.57 * speed_ratio
+        let target_yr = rudder * turn_rate * turn_auth
+        Ships.yaw_rate[slot] += (target_yr - Ships.yaw_rate[slot]) * clamp(9.5 * dt, 0.0, 1.0)
+        let new_yaw = wrap_angle(yaw + Ships.yaw_rate[slot] * dt)
+        Ships.yaw[slot] = new_yaw
+
+        let sail_fac = sail_thrust_factor(Ships.sail[slot])
+        let wind_eff = sail_wind_efficiency(new_yaw, wind_ang)
+        Sails.wind_eff[slot] = wind_eff
+        Sails.billow[slot] = sail_fac * wind_eff
+
+        let target_spd = max_spd * sail_fac * wind_eff
+        let mut new_fwd = v_fwd + (target_spd - v_fwd) * clamp((accel / max_spd) * 2.2 * dt, 0.0, 1.0)
+        new_fwd *= max(0.0, 1.0 - 0.18 * dt)
+        let new_lat = v_lat * max(0.0, 1.0 - 4.6 * dt)
+
+        let nfx = sin(new_yaw)
+        let nfz = cos(new_yaw)
+        let nrx = cos(new_yaw)
+        let nrz = -sin(new_yaw)
+        Ships.vx[slot] = nfx * new_fwd + nrx * new_lat
+        Ships.vz[slot] = nfz * new_fwd + nrz * new_lat
+        Ships.x[slot] += Ships.vx[slot] * dt
+        Ships.z[slot] += Ships.vz[slot] * dt
+
+        // 4-point wave buoyancy on @shared wave_height
+        let heave = sample_buoyancy_4pt(
+          Ships.x[slot],
+          Ships.z[slot],
+          new_yaw,
+          half_len,
+          half_beam,
+          Ships.vy[slot],
+          sim_t,
+          storm
+        )
+        let target_y = heave - f32(Ships.breached_count[slot]) * 0.28
+        let spring_ay = (target_y - Ships.y[slot]) * 18.0 - Ships.vy[slot] * 5.2
+        Ships.vy[slot] += spring_ay * dt
+        Ships.y[slot] += Ships.vy[slot] * dt
+
+        // Banking heel + crosswind heel + spring-damper for cannon recoil
+        let cross_wind = (wind_x * nrx + wind_z * nrz) / max(wind_spd, 1.0)
+        let list_heel = f32(Ships.breached_count[slot]) * 0.09
+        let heel_target = -rudder * (0.35 + 0.65 * speed_ratio) * heel_fac + cross_wind * sail_fac * 0.09 + list_heel
+        let heel_acc = (heel_target - Ships.heel[slot]) * 26.0 - Ships.heel_vel[slot] * 6.5
+        Ships.heel_vel[slot] += heel_acc * dt
+        Ships.heel[slot] = clamp(Ships.heel[slot] + Ships.heel_vel[slot] * dt, -0.62, 0.62)
+
+        let abs_heel = abs(Ships.heel[slot])
+        if abs_heel > Ships.max_heel_rad[slot] {
+          Ships.max_heel_rad[slot] = abs_heel
+        }
+
+        let b_pitch = BuoyancyOut.pitch[0]
+        let b_roll = BuoyancyOut.roll[0]
+        let blend = clamp(7.5 * dt, 0.0, 1.0)
+        Ships.pitch[slot] += (b_pitch - Ships.pitch[slot]) * blend
+        Ships.roll[slot] += ((b_roll + Ships.heel[slot]) - Ships.roll[slot]) * blend
+
+        let slam = BuoyancyOut.slam_impulse[0]
+        if slam > 0.25 {
+          Match.wave_slam_count[0] += u32(1)
+          let bow_x = Ships.x[slot] + nfx * half_len
+          let bow_z = Ships.z[slot] + nfz * half_len
+          push_vfx(
+            u32(2),
+            bow_x,
+            Ships.y[slot] + 0.6,
+            bow_z,
+            nfx * 3.0,
+            2.5 + slam * 2.0,
+            nfz * 3.0,
+            1.15,
+            u32(4294967295)
+          )
+          push_sound(u32(2), bow_x, Ships.y[slot], bow_z, min(0.85, slam * 0.6), 0.95)
+        }
+      }
+      ShipStatus.Sinking => {
+        Ships.vx[slot] *= max(0.0, 1.0 - 2.0 * dt)
+        Ships.vz[slot] *= max(0.0, 1.0 - 2.0 * dt)
+        Ships.x[slot] += Ships.vx[slot] * dt
+        Ships.z[slot] += Ships.vz[slot] * dt
+        Ships.sink_depth[slot] += 1.65 * dt
+        let wh = wave_height(Ships.x[slot], Ships.z[slot], sim_t, storm)
+        Ships.y[slot] = wh - Ships.sink_depth[slot]
+        Ships.roll[slot] = clamp(Ships.roll[slot] + 0.42 * dt, -1.1, 1.1)
+        Ships.pitch[slot] = clamp(Ships.pitch[slot] - 0.24 * dt, -0.8, 0.8)
+        if Ships.sink_depth[slot] > 7.5 {
+          set_ship_status(slot, ShipStatus.Sunk)
+        }
+      }
+      ShipStatus.Sunk => {}
+    }
+  }
+
+  // FloatingDebris: bob, pitch, roll, and drift on @shared wave_height
+  let mut di = i32(FloatingDebris.len) - 1
+  if di >= 256 {
+    di = 255
+  }
+  while di >= 0 {
+    let ds = i32(FloatingDebris.order[di]) & 255
+    step_floating_body(
+      FloatingDebris.x[ds],
+      FloatingDebris.y[ds],
+      FloatingDebris.z[ds],
+      FloatingDebris.vx[ds],
+      FloatingDebris.vy[ds],
+      FloatingDebris.vz[ds],
+      FloatingDebris.pitch[ds],
+      FloatingDebris.roll[ds],
+      dt,
+      sim_t,
+      storm,
+      wind_x,
+      wind_z
+    )
+    FloatingDebris.x[ds] = FloatBodyOut.x[0]
+    FloatingDebris.y[ds] = FloatBodyOut.y[0]
+    FloatingDebris.z[ds] = FloatBodyOut.z[0]
+    FloatingDebris.vx[ds] = FloatBodyOut.vx[0]
+    FloatingDebris.vy[ds] = FloatBodyOut.vy[0]
+    FloatingDebris.vz[ds] = FloatBodyOut.vz[0]
+    FloatingDebris.pitch[ds] = FloatBodyOut.pitch[0]
+    FloatingDebris.roll[ds] = FloatBodyOut.roll[0]
+    FloatingDebris.yaw[ds] = wrap_angle(FloatingDebris.yaw[ds] + FloatingDebris.spin[ds] * dt)
+    FloatingDebris.life[ds] -= dt
+    if FloatingDebris.life[ds] <= 0.0 {
+      remove_debris_at(di)
+    }
+    di -= 1
+  }
+}

@@ -1,0 +1,687 @@
+// GPU-driven Storage-Buffer Vertex Pulling 3D renderer for ships, sails, cannonballs,
+// sea-stack rocks, and floating debris. Compiled directly from `.hull` -> `render.wgsl`
+// with ZERO duplicated atmosphere or wave math (`use` sim.hull, surface.hull, sky.hull).
+
+use "../sim.hull"
+use "hull-engine/core/render/cull.hull"
+use "hull-engine/parts/water/surface.hull"
+use "hull-engine/parts/atmosphere/sky.hull"
+
+uniform hull SceneUniforms[1] {
+  // Per-draw-batch instance start offsets (8 batches: 0..7)
+  batch_base0: Vec4
+  batch_base1: Vec4
+  // Camera basis: right and up scaled to frame edges for frag world-pos reconstruction
+  cam_fwd: Vec4
+  cam_pos: Vec4
+  cam_right: Vec4
+  cam_up: Vec4
+  // x: sim_time, y: storm, z: alpha, w: wind_angle
+  env0: Vec4
+  // x: lightning, y: is_srgb, zw: 2 / render size
+  env1: Vec4
+  sun_dir: Vec4
+  view_proj: Mat4
+}
+
+gpu hull MeshVerts[16384] {
+  norm: [16384]Vec4
+  pos: [16384]Vec4
+  uvc: [16384]Vec4
+}
+
+@varying
+struct ShipVsOut {
+  @builtin(position) clip_pos: Vec4
+  @location(0) world_norm: Vec3
+  @location(1) base_color: Vec3
+  @location(2) glow: f32
+  @location(3) local_uv: Vec2
+  @location(4) local_pos: Vec3
+  @location(5) lamp: f32
+  @location(6) @interpolate(flat) seed: f32
+  // pack_ids: mat 0-3, kind 4-6, team 7, sail|jib 8-10, damage 11-12
+  @location(7) @interpolate(flat) ids: u32
+}
+
+@shared
+fn ship_pack_ids(mat_id: u32, kind: u32, team: u32, sail: u32, damage: u32) -> u32 {
+  return mat_id | (kind << u32(4)) | (team << u32(7)) | (sail << u32(8)) | (damage << u32(11))
+}
+
+@shared
+fn ship_glow_tint(mat_id: u32, kind: u32) -> Vec3 {
+  if kind != u32(0) {
+    return Vec3(1.0)
+  }
+  return select(Vec3(1.0, 0.40, 0.09), Vec3(2.60, 0.92, 0.19), mat_id == u32(6))
+}
+
+@shared
+fn ship_lerp_angle(a: f32, b: f32, t: f32) -> f32 {
+  let mut d = b - a
+  let pi: f32 = 3.14159265
+  let tau: f32 = 6.2831853
+  if d > pi {
+    d = d - tau
+  }
+  if d < -pi {
+    d = d + tau
+  }
+  return a + d * t
+}
+
+@shared
+fn ship_unpack_rgba8(bits: u32) -> Vec4 {
+  let r = f32(bits & u32(255)) / 255.0
+  let g = f32((bits >> u32(8)) & u32(255)) / 255.0
+  let b = f32((bits >> u32(16)) & u32(255)) / 255.0
+  let a = f32((bits >> u32(24)) & u32(255)) / 255.0
+  return Vec4(r, g, b, a)
+}
+
+@shared
+fn ship_rotate_euler(v: Vec3, yaw: f32, pitch: f32, roll: f32) -> Vec3 {
+  let cr = cos(roll)
+  let sr = sin(roll)
+  let p0 = Vec3(v.x * cr + v.y * sr, -v.x * sr + v.y * cr, v.z)
+
+  let cp = cos(pitch)
+  let sp = sin(pitch)
+  let p1 = Vec3(p0.x, p0.y * cp + p0.z * sp, -p0.y * sp + p0.z * cp)
+
+  let cy = cos(yaw)
+  let sy = sin(yaw)
+  return Vec3(p1.x * cy + p1.z * sy, p1.y, -p1.x * sy + p1.z * cy)
+}
+
+@shared
+fn ship_luminance(c: Vec3) -> f32 {
+  return dot(c, Vec3(0.2126, 0.7152, 0.0722))
+}
+
+@shared
+fn ship_hash21(p: Vec2) -> f32 {
+  let q = fract(p * Vec2(0.3183099, 0.3678794)) + Vec2(0.1, 0.1)
+  let d = dot(q, q.yx + Vec2(19.19, 19.19))
+  return fract((q.x + d) * q.y * 7.31)
+}
+
+@shared
+fn ship_noise21(p: Vec2) -> f32 {
+  let i = floor(p)
+  let f = fract(p)
+  let u = f * f * (Vec2(3.0) - f * 2.0)
+  return mix(
+    mix(ship_hash21(i), ship_hash21(i + Vec2(1.0, 0.0)), u.x),
+    mix(ship_hash21(i + Vec2(0.0, 1.0)), ship_hash21(i + Vec2(1.0, 1.0)), u.x),
+    u.y
+  )
+}
+
+@shared
+fn ship_pose_sail_pos(p: Vec3, uv: Vec2, anchor: Vec2, sail_st: u32, seed: f32, t: f32) -> Vec3 {
+  let pi: f32 = 3.14159265
+  let is_jib = anchor.y > 4.0
+  let hinge = Vec3(0.0, anchor.x, anchor.y)
+
+  if sail_st == u32(0) {
+    if is_jib {
+      let th = uv.x * 2.4 * pi
+      let r = (0.07 + 0.07 * sin(pi * clamp(uv.y, 0.0, 1.0))) * (1.0 - 0.14 * uv.x)
+      let across = Vec3(0.0, 0.781, 0.625)
+      let radial = Vec3(sin(th), 0.0, 0.0) + across * cos(th)
+      let fixed_end = (p - hinge) * step(uv.x, 0.0001)
+      return hinge + (radial - across) * r + fixed_end
+    }
+    let drop = 1.0 - uv.y
+    let th = drop * 2.4 * pi
+    let gasket = pow(abs(cos(uv.x * pi * 6.0)), 10.0)
+    let r = (0.14 + 0.08 * sin(pi * uv.x)) * (1.0 - 0.26 * gasket) * (1.0 - 0.14 * drop)
+    let flare = select(1.055, 1.40, anchor.x > 8.0)
+    let fixed_end = (p.yz - anchor) * step(0.9999, uv.y)
+    return Vec3(
+      p.x / mix(1.0, flare, drop),
+      anchor.x + r * (cos(th) - 1.0) + fixed_end.x,
+      anchor.y + r * sin(th) + fixed_end.y
+    )
+  }
+
+  let mut unfurl: f32 = 0.68
+  let mut billow: f32 = 0.76
+  let mut flap: f32 = 0.09
+  if sail_st == u32(2) {
+    unfurl = 1.0
+    billow = 1.2
+    flap = 0.15
+  } else if sail_st == u32(3) {
+    unfurl = 0.94
+    billow = 0.42
+    flap = 0.30
+  }
+
+  if is_jib {
+    let off = (p - hinge) * Vec3(select(1.0, billow, uv.x > 0.0001), unfurl, unfurl)
+    let ripple = sin(t * 5.1 - uv.x * 5.5 + uv.y * 2.5 + seed)
+    return hinge + off + Vec3(ripple * flap * uv.x, 0.0, 0.0)
+  }
+
+  let ph = t * 4.6 + uv.x * 5.0 - uv.y * 3.5 + seed
+  let loose = (1.0 - uv.y) * (0.35 + 0.65 * sin(pi * uv.x))
+  return Vec3(
+    p.x,
+    anchor.x - (anchor.x - p.y) * unfurl,
+    anchor.y + (p.z - anchor.y) * billow + sin(ph) * flap * loose
+  )
+}
+
+@shared
+fn ship_pose_sail_norm(n: Vec3, uv: Vec2, anchor: Vec2, sail_st: u32, seed: f32, t: f32) -> Vec3 {
+  let pi: f32 = 3.14159265
+  let is_jib = anchor.y > 4.0
+
+  if sail_st == u32(0) {
+    if is_jib {
+      let th = uv.x * 2.4 * pi
+      let across = Vec3(0.0, 0.781, 0.625)
+      return Vec3(sin(th), 0.0, 0.0) + across * cos(th)
+    }
+    let drop = 1.0 - uv.y
+    let th = drop * 2.4 * pi
+    return Vec3(0.0, cos(th), sin(th))
+  }
+
+  let mut unfurl: f32 = 0.68
+  let mut billow: f32 = 0.76
+  let mut flap: f32 = 0.09
+  if sail_st == u32(2) {
+    unfurl = 1.0
+    billow = 1.2
+    flap = 0.15
+  } else if sail_st == u32(3) {
+    unfurl = 0.94
+    billow = 0.42
+    flap = 0.30
+  }
+
+  if is_jib {
+    return normalize(n / Vec3(billow, unfurl, unfurl))
+  }
+
+  let ph = t * 4.6 + uv.x * 5.0 - uv.y * 3.5 + seed
+  let loose = (1.0 - uv.y) * (0.35 + 0.65 * sin(pi * uv.x))
+  let slope = Vec2(5.0 / 6.0, -3.5 / 3.0) * (cos(ph) * flap * loose)
+  let ns = Vec3(n.x, n.y / unfurl, n.z / billow)
+  return normalize(Vec3(ns.x - slope.x * ns.z, ns.y - slope.y * ns.z, ns.z))
+}
+
+@shared
+fn ship_surface_gloss(mat_id: u32) -> Vec2 {
+  if mat_id == u32(1) {
+    return Vec2(34.0, 0.14)
+  }
+  if mat_id == u32(2) {
+    return Vec2(46.0, 0.20)
+  }
+  if mat_id == u32(3) {
+    return Vec2(10.0, 0.02)
+  }
+  if mat_id == u32(4) {
+    return Vec2(40.0, 0.45)
+  }
+  if mat_id == u32(5) {
+    return Vec2(26.0, 0.07)
+  }
+  if mat_id == u32(6) {
+    return Vec2(110.0, 0.50)
+  }
+  if mat_id == u32(7) {
+    return Vec2(26.0, 0.10)
+  }
+  if mat_id == u32(8) {
+    return Vec2(58.0, 0.62)
+  }
+  return Vec2(22.0, 0.05)
+}
+
+@shared
+fn ship_dye_canvas(baked: Vec3, uv: Vec2, team: u32, detail: f32) -> Vec3 {
+  let weathering = ship_luminance(baked) / 0.79
+  let mut dye = Vec3(0.88, 0.81, 0.66)
+  if team == u32(0) {
+    let band = smoothstep(0.40, 0.42, uv.y) * (1.0 - smoothstep(0.56, 0.58, uv.y))
+    dye = mix(dye, Vec3(0.62, 0.29, 0.045), band * 0.94)
+  } else {
+    let panel = abs(fract(uv.x * 2.5) - 0.5) * 2.0
+    dye = mix(Vec3(0.50, 0.060, 0.050), Vec3(0.085, 0.075, 0.082), smoothstep(0.48, 0.52, panel))
+  }
+  let edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y))
+  let hem = 1.0 - smoothstep(0.018, 0.026, edge)
+  let seam = 1.0 - smoothstep(0.010, 0.022, abs(fract(uv.x * 5.0 + 0.5) - 0.5))
+  let reef = 1.0 - smoothstep(0.008, 0.014, abs(uv.y - 0.74))
+  let point_col = 1.0 - smoothstep(0.05, 0.09, abs(fract(uv.x * 10.0) - 0.5))
+  let points = point_col * step(0.64, uv.y) * step(uv.y, 0.74)
+  let stitch = max(max(hem * 0.42, seam * 0.24), max(reef * 0.30, points * 0.45))
+  return dye * (weathering * (1.0 - stitch * detail))
+}
+
+@shared
+fn ship_canvas_cut(uv: Vec2, seed: f32, is_jib: bool) -> f32 {
+  let v = select(uv.y, 1.0 - uv.x, is_jib)
+  let along = select(uv.x, uv.y, is_jib)
+  let shred = ship_noise21(uv * Vec2(6.0, 4.0) + Vec2(seed)) * 0.72 + ship_noise21(uv * Vec2(23.0, 15.0) + Vec2(seed)) * 0.28
+  let hole = shred + smoothstep(0.70, 0.95, v) - 0.30
+  let strip = ship_noise21(Vec2(along * 7.0 + seed, seed)) * 0.6 + ship_noise21(Vec2(along * 31.0, seed + 5.0)) * 0.4
+  return min(hole, v - 0.02 - 0.62 * strip)
+}
+
+@shared
+fn ship_shade_surface(
+  clip_xy: Vec2,
+  world_pos: Vec3,
+  in_norm: Vec3,
+  base_color: Vec3,
+  in_glow: f32,
+  uv: Vec2,
+  lp: Vec3,
+  in_lamp: f32,
+  seed: f32,
+  bits: u32,
+  is_front: bool,
+  cam_pos: Vec3,
+  sun_dir_in: Vec3,
+  env0: Vec4,
+  env1: Vec4
+) -> Vec4 {
+  let sun_dir = normalize(sun_dir_in)
+  let to_cam = cam_pos - world_pos
+  let dist = length(to_cam)
+  let view_dir = to_cam / max(dist, 0.001)
+  let sim_t = env0.x
+  let storm = env0.y
+  let lightning = env1.x
+  let is_srgb = env1.y
+
+  let mut n = normalize(in_norm)
+  if not is_front {
+    n = -n
+  }
+
+  let mat_id = bits & u32(15)
+  let kind = (bits >> u32(4)) & u32(7)
+  let team = (bits >> u32(7)) & u32(1)
+  let sail = (bits >> u32(8)) & u32(7)
+  let dmg_raw = bits >> u32(11)
+  let dmg_lvl = select(f32(dmg_raw), 1.6, dmg_raw == u32(3))
+  let detail = 1.0 - smoothstep(35.0, 130.0, dist)
+
+  let mut albedo = base_color
+  let mut glow = albedo * ship_glow_tint(mat_id, kind) * in_glow
+
+  if kind == u32(3) {
+    let facing = clamp(dot(n, view_dir), 0.0, 1.0)
+    glow = Vec3(2.20, 0.46, 0.055) * (0.22 + 0.95 * facing * facing)
+  }
+
+  if mat_id == u32(1) or mat_id == u32(2) or (mat_id == u32(0) and kind == u32(0)) {
+    let grain = ship_noise21(Vec2(lp.z * 1.7, (lp.y + lp.x) * 19.0)) - 0.5
+    albedo = albedo * (0.80 * (0.92 + 0.08 * sin(uv.y * 28.0) + grain * 0.24 * detail))
+  } else if mat_id == u32(7) {
+    let paint = ship_luminance(albedo) / 0.60
+    albedo = select(Vec3(0.40, 0.032, 0.030), Vec3(0.46, 0.215, 0.036), team == u32(0)) * paint
+  } else if mat_id == u32(3) {
+    albedo = ship_dye_canvas(albedo, uv, team, detail)
+    if (sail & u32(3)) == u32(3) {
+      let scorch = 1.0 - smoothstep(0.0, 0.10, ship_canvas_cut(uv, seed, (sail & u32(4)) != u32(0)))
+      albedo = albedo * mix(0.42, 0.10, scorch)
+    }
+  } else if mat_id == u32(5) {
+    let bed_y = lp.y - 0.85 * (lp.x * 0.8 + lp.z * 0.6) * smoothstep(0.95, 2.4, lp.y)
+    let course = floor(bed_y * 1.15)
+    let columns = atan2(lp.z, lp.x) * 6.5 + ship_hash21(Vec2(course, 3.0)) * 5.0
+    let column_tone = ship_hash21(Vec2(floor(columns), course)) - 0.5
+    let joint = 1.0 - smoothstep(0.02, 0.07, 0.5 - abs(fract(columns) - 0.5))
+    let bedding = ship_noise21(Vec2(columns * 0.4, bed_y * 8.0))
+    let q = lp * Vec3(10.0, 3.0, 10.0)
+    let g = Vec2(dot(q, Vec3(0.61, 0.52, -0.60)), dot(q, Vec3(0.47, -0.71, 0.53)))
+    let coarse = ship_noise21(g * 0.9)
+    let rough = 0.6 * ship_noise21(Vec2(g.x * 0.8 - g.y * 0.6, g.x * 0.6 + g.y * 0.8) * 2.7) + 0.4 * ship_noise21(g * 6.1)
+    albedo = albedo * ((0.46 + 0.32 * bedding + 0.30 * coarse + 0.36 * (rough - 0.5) * detail + 0.20 * column_tone) * (1.0 - 0.28 * joint * detail))
+    n = normalize(n + Vec3(coarse - 0.5, bedding - 0.5, rough - 0.5) * Vec3(0.55, 0.45, 0.45 * detail) + Vec3(column_tone, 0.0, -column_tone) * 0.35)
+  }
+
+  if dmg_lvl > 0.5 and kind <= u32(2) {
+    let crack = ship_noise21(Vec2(lp.z * 5.0 + lp.x * 3.0, lp.y * 9.0) + Vec2(seed))
+    if mat_id == u32(3) {
+      albedo = albedo * mix(1.0, 0.72, crack * min(dmg_lvl, 2.0) * 0.5)
+    } else if mat_id != u32(6) {
+      let metal_keep = select(1.0, 0.5, mat_id == u32(4) or mat_id == u32(8))
+      if dmg_lvl > 1.5 {
+        albedo = mix(albedo, Vec3(0.030, 0.024, 0.022), (0.62 + 0.30 * crack) * metal_keep)
+        let ember = smoothstep(0.90, 0.99, crack) * (0.75 + 0.25 * sin(sim_t * 3.1 + lp.z * 4.0))
+        glow = glow + Vec3(1.25, 0.34, 0.05) * (ember * metal_keep)
+      } else {
+        albedo = mix(albedo, Vec3(0.10, 0.075, 0.06), (0.22 + 0.45 * smoothstep(0.45, 0.75, crack)) * metal_keep)
+      }
+    }
+  }
+
+  let mut wet: f32 = 0.0
+  if kind == u32(0) or kind == u32(4) or kind == u32(5) {
+    let mut wet_h: f32 = 0.75
+    let mut foam_h: f32 = 0.24
+    if kind == u32(4) {
+      wet_h = 3.6
+      foam_h = 0.95
+    } else if kind == u32(5) {
+      wet_h = 0.45
+      foam_h = 0.10
+    }
+    if world_pos.y < 2.47 * wave_amp_scale(storm) + wet_h * 1.45 {
+      let above = world_pos.y - wave_height(world_pos.x, world_pos.z, sim_t, storm)
+      if above < wet_h * 1.45 {
+        let wash = ship_noise21(Vec2((world_pos.x + world_pos.z) * 0.55 + sim_t * 0.4, (world_pos.x - world_pos.z) * 0.55 - sim_t * 0.3))
+        let lace = ship_noise21(Vec2((world_pos.x + world_pos.z) * 2.3 - sim_t * 0.7, world_pos.y * 2.6 + (world_pos.x - world_pos.z) * 1.4))
+        wet = 1.0 - smoothstep(0.0, wet_h * (0.55 + 0.9 * wash), above)
+        albedo = albedo * mix(Vec3(1.0), Vec3(0.38, 0.43, 0.47), wet)
+        let reach = above / (foam_h * (0.35 + 1.3 * wash))
+        let foam = (1.0 - smoothstep(0.25, 1.0, reach)) * smoothstep(0.34, 0.86, lace + 0.30 * (1.0 - clamp(reach, 0.0, 1.0)))
+        albedo = mix(albedo, Vec3(0.62, 0.71, 0.75), foam * 0.85)
+        wet = wet * (1.0 - foam)
+      }
+    }
+  }
+
+  let mut ao: f32 = 1.0
+  if kind == u32(0) {
+    ao = mix(0.62, 1.0, smoothstep(0.2, 3.2, lp.y))
+  } else if kind == u32(4) {
+    ao = mix(0.55, 1.0, smoothstep(-0.2, 2.4, lp.y))
+  }
+
+  let ndotl = max(dot(n, sun_dir), 0.0)
+  let sun_col = Vec3(2.05, 1.16, 0.56) * sun_break(world_pos.xz, sim_t)
+  let hemi_t = n.y * 0.5 + 0.5
+  let sun_wrap = max(dot(n, normalize(Vec3(sun_dir.x, 0.0, sun_dir.z))) * 0.5 + 0.5, 0.0)
+  let amb_col = (mix(Vec3(0.026, 0.050, 0.066), Vec3(0.150, 0.192, 0.285), hemi_t)
+    + Vec3(0.150, 0.080, 0.045) * (sun_wrap * sun_wrap)) * ao
+    + Vec3(0.46, 0.62, 1.00) * (lightning * (0.30 + 0.70 * hemi_t))
+
+  let mut sail_trans = Vec3(0.0)
+  let to_sun = max(dot(-view_dir, sun_dir), 0.0)
+  if mat_id == u32(3) or (mat_id == u32(7) and kind == u32(1)) {
+    let through = max(dot(-n, sun_dir), 0.0)
+    let weave = 0.86 + 0.14 * ship_noise21(uv * Vec2(46.0, 34.0)) * detail + 0.14 * (1.0 - detail) * 0.5
+    let edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y))
+    let belly = mix(0.55, 1.0, smoothstep(0.0, 0.16, edge))
+    sail_trans = albedo * sun_col * Vec3(1.25, 1.06, 0.76) * (through * belly * weave * (0.46 + 0.62 * to_sun * to_sun * to_sun))
+  }
+
+  let half_v = normalize(view_dir + sun_dir)
+  let ndoth = max(dot(n, half_v), 0.0)
+  let gloss = ship_surface_gloss(mat_id)
+  let mut spec = sun_col * (pow(ndoth, gloss.x) * gloss.y + pow(ndoth, 140.0) * wet * 1.5)
+
+  let fresnel = pow(1.0 - clamp(dot(n, view_dir), 0.0, 1.0), 3.2)
+  let mut env = Vec3(0.0)
+  if mat_id == u32(8) or mat_id == u32(4) or wet > 0.0 {
+    env = storm_reflection(reflect(-view_dir, n), sun_dir, storm, lightning, sim_t)
+  }
+  if mat_id == u32(8) {
+    let gilt = Vec3(1.0, 0.56, 0.17)
+    albedo = albedo * Vec3(0.62, 0.52, 0.42)
+    spec = spec * gilt + env * gilt * ((0.50 + 0.7 * fresnel) * clamp(ship_luminance(albedo) * 3.0, 0.15, 1.0))
+  } else if mat_id == u32(4) {
+    let rust = smoothstep(0.55, 0.85, ship_noise21(Vec2(lp.x + lp.z, lp.y) * 11.0))
+    albedo = mix(albedo, Vec3(0.13, 0.055, 0.028), rust * 0.45)
+    spec = spec * Vec3(0.62, 0.74, 0.90) * (1.0 - 0.6 * rust) + env * (0.16 + 0.35 * fresnel)
+  } else {
+    spec = spec + env * ((0.08 + 0.92 * fresnel) * wet * 0.80)
+  }
+
+  let lamp = Vec3(2.30, 0.88, 0.20) * select(in_lamp, 0.0, mat_id == u32(6))
+  if mat_id == u32(6) {
+    glow = glow * (0.62 + 0.75 * pow(clamp(dot(n, view_dir), 0.0, 1.0), 1.5))
+  }
+
+  let rim = Vec3(0.20, 0.27, 0.40) * (fresnel * (0.10 + 0.30 * hemi_t) * ao)
+    + Vec3(1.70, 0.74, 0.22) * (fresnel * pow(to_sun, 4.0) * (0.25 + 0.75 * sun_wrap) * 0.55)
+
+  let col = albedo * (amb_col + sun_col * ndotl + lamp) + sail_trans + spec + rim + glow
+  let horizon = storm_horizon(-view_dir, sun_dir, storm, lightning, sim_t)
+  return storm_output(mix(col, horizon, storm_fog(dist)), is_srgb, clip_xy)
+}
+
+@vertex
+fn vs_ships(
+  @builtin(vertex_index) vi: u32,
+  @builtin(instance_index) ii: u32,
+  u: SceneUniforms,
+  mv: MeshVerts,
+  inst: RenderInstances,
+  vis: CullVisible,
+  transforms: Transforms,
+  ships: Ships,
+  hull_sections: HullSections
+) -> ShipVsOut {
+  let batch_id = vi >> u32(16)
+  let mut batch_base: u32 = u32(u.batch_base0.x)
+  if batch_id == u32(1) {
+    batch_base = u32(u.batch_base0.y)
+  } else if batch_id == u32(2) {
+    batch_base = u32(u.batch_base0.z)
+  } else if batch_id == u32(3) {
+    batch_base = u32(u.batch_base0.w)
+  } else if batch_id == u32(4) {
+    batch_base = u32(u.batch_base1.x)
+  } else if batch_id == u32(5) {
+    batch_base = u32(u.batch_base1.y)
+  } else if batch_id == u32(6) {
+    batch_base = u32(u.batch_base1.z)
+  } else if batch_id >= u32(7) {
+    batch_base = u32(u.batch_base1.w)
+  }
+
+  let vis_idx = (batch_base + ii) & u32(2047)
+  let inst_idx = vis.indices[vis_idx] & u32(2047)
+  let i_pos = Vec4(inst.px[inst_idx], inst.py[inst_idx], inst.pz[inst_idx], inst.scale[inst_idx])
+  let i_prev = Vec4(inst.prev_x[inst_idx], inst.prev_y[inst_idx], inst.prev_z[inst_idx], inst.kind[inst_idx])
+  let i_rot = Vec4(inst.yaw[inst_idx], inst.pitch[inst_idx], inst.roll[inst_idx], inst.slot[inst_idx])
+  let i_extra = Vec4(inst.vert_off[inst_idx], inst.flags[inst_idx], 0.0, 0.0)
+
+  let vert_off = u32(i_extra.x)
+  let gvi = (vert_off + (vi & u32(65535))) & u32(16383)
+
+  let pos_w = mv.pos[gvi]
+  let norm_w = mv.norm[gvi]
+  let uvc = mv.uvc[gvi]
+  let mut lp = pos_w.xyz
+  let mut ln = norm_w.xyz
+  let rest_pos = lp
+  let v_col = ship_unpack_rgba8(bitcast_u32(uvc.z)).rgb
+
+  let kind = u32(i_prev.w + 0.5)
+  let sim_t = u.env0.x
+  let alpha = clamp(u.env0.z, 0.0, 1.0)
+
+  let mat_id = u32(uvc.w + 0.5)
+  let mut world_origin = i_pos.xyz
+  let mut yaw = i_rot.x
+  let mut pitch = i_rot.y
+  let mut roll = i_rot.z
+  let mut out_col = v_col
+  let mut glow: f32 = 0.0
+  let mut damage: u32 = u32(0)
+  let mut seed = i_rot.w
+  let mut team: u32 = u32(0)
+  let mut sail_flags: u32 = u32(0)
+  let mut lamp_pos = Vec3(0.0)
+  let mut lamp_power: f32 = 0.0
+
+  if kind <= u32(2) {
+    let slot = u32(i_rot.w + 0.5) & u32(31)
+    let tidx_i = ships.transform_idx[slot]
+    let tidx = u32(max(tidx_i, 0)) & u32(2047)
+
+    let prev_p = Vec3(transforms.prev_pos_x[tidx], transforms.prev_pos_y[tidx], transforms.prev_pos_z[tidx])
+    let curr_p = Vec3(transforms.pos_x[tidx], transforms.pos_y[tidx], transforms.pos_z[tidx])
+    world_origin = mix(prev_p, curr_p, alpha)
+    yaw = ship_lerp_angle(transforms.prev_yaw[tidx], transforms.yaw[tidx], alpha)
+    pitch = mix(transforms.prev_pitch[tidx], transforms.pitch[tidx], alpha)
+    roll = mix(transforms.prev_roll[tidx], transforms.roll[tidx], alpha)
+
+    let def_id = ships.def_id[slot] & u32(3)
+    let mut class_scale: f32 = 1.0
+    if def_id == u32(1) {
+      class_scale = 0.86
+    } else if def_id == u32(2) {
+      class_scale = 1.14
+    }
+
+    team = min(ships.team[slot], u32(1))
+    let flags = u32(i_extra.y + 0.5)
+    let sail_st = flags & u32(3)
+    sail_flags = sail_st
+    let afloat = ((flags >> u32(2)) & u32(1)) != u32(0)
+
+    let mut sec_kind: u32 = u32(5)
+    if kind == u32(0) {
+      if lp.z > 2.4 {
+        sec_kind = u32(0)
+      } else if lp.x < 0.0 {
+        sec_kind = select(u32(2), u32(1), lp.z >= 0.0)
+      } else {
+        sec_kind = select(u32(4), u32(3), lp.z >= 0.0)
+      }
+    }
+    let sec_idx = (slot * u32(6) + sec_kind) & u32(255)
+    let sec_hp = hull_sections.hp[sec_idx]
+    let sec_max = hull_sections.max_hp[sec_idx]
+    if sec_hp <= 0.0 {
+      damage = u32(2)
+    } else if sec_hp <= sec_max * 0.55 {
+      damage = u32(1)
+    }
+
+    seed = f32(slot) * 1.7
+    if kind == u32(2) {
+      let anchor = Vec2(pos_w.w, norm_w.w)
+      seed = seed + anchor.x * 0.9 + anchor.y * 1.3
+      if anchor.y > 4.0 {
+        sail_flags = sail_flags | u32(4)
+      }
+      lp = ship_pose_sail_pos(lp, uvc.xy, anchor, sail_st, seed, sim_t)
+      ln = ship_pose_sail_norm(ln, uvc.xy, anchor, sail_st, seed, sim_t)
+    } else if kind == u32(1) and mat_id == u32(7) {
+      lp.x = lp.x + sin(sim_t * 6.1 - uvc.x * 7.0 + seed) * 0.24 * uvc.x
+      lp.y = lp.y + sin(sim_t * 4.3 - uvc.x * 5.0 + seed) * 0.09 * uvc.x
+    } else if kind == u32(0) {
+      let class_mask = u32(norm_w.w + 0.5)
+      if class_mask != u32(0) and (class_mask & (u32(1) << def_id)) == u32(0) {
+        lp = Vec3(0.0)
+      }
+      if afloat {
+        let flicker = 0.86 + 0.09 * sin(sim_t * 7.3 + seed + rest_pos.x * 2.0)
+          + 0.05 * sin(sim_t * 17.1 + seed * 2.0 + rest_pos.z)
+        if mat_id == u32(6) {
+          glow = flicker / 0.22
+          out_col = v_col * 0.22
+        } else if rest_pos.z < -5.2 {
+          let dy = (rest_pos.y - 2.1) / 0.75
+          glow = exp(-dy * dy) * 0.12 * flicker
+        }
+      } else {
+        damage = select(u32(3), u32(2), damage == u32(2))
+      }
+    }
+
+    if afloat {
+      let lamp_flicker = 0.88 + 0.08 * sin(sim_t * 7.3 + f32(slot) * 1.7) + 0.04 * sin(sim_t * 17.1 + f32(slot) * 3.4)
+      lamp_pos = world_origin + ship_rotate_euler(Vec3(0.0, 4.35, -5.46) * class_scale, yaw, pitch, roll)
+      lamp_power = lamp_flicker
+    }
+
+    lp = lp * class_scale
+  } else if kind == u32(3) {
+    world_origin = mix(i_prev.xyz, i_pos.xyz, alpha)
+    lp = lp * i_pos.w
+    out_col = Vec3(0.16, 0.17, 0.20)
+  } else if kind == u32(4) {
+    let sc = max(i_prev.xyz, Vec3(0.1))
+    lp = lp * sc
+    let inv_sc = Vec3(1.0 / max(sc.x, 0.1), 1.0 / max(sc.y, 0.1), 1.0 / max(sc.z, 0.1))
+    ln = normalize(ln * inv_sc)
+    out_col = v_col * mix(0.82, 1.18, clamp(rest_pos.y * (1.0 / 6.0), 0.0, 1.0))
+  } else {
+    lp = lp * i_pos.w
+  }
+
+  let wp = world_origin + ship_rotate_euler(lp, yaw, pitch, roll)
+  let wn = normalize(ship_rotate_euler(ln, yaw, pitch, roll))
+
+  let to_lamp = lamp_pos - wp
+  let lamp_d2 = max(dot(to_lamp, to_lamp), 0.0)
+  let inv_lamp_len = 1.0 / max(sqrt(max(lamp_d2, 0.01)), 0.1)
+  let lamp_facing = clamp(dot(wn, to_lamp * inv_lamp_len) * 0.65 + 0.35, 0.0, 1.0)
+  let lamp_wrap = select(lamp_facing, max(lamp_facing, 0.45), mat_id == u32(3))
+
+  let clip_pos = u.view_proj * Vec4(wp, 1.0)
+  let out_lamp = lamp_power * lamp_wrap / max(1.0 + lamp_d2 * 0.62, 1.0)
+  let ids = ship_pack_ids(mat_id, kind, team, sail_flags, damage)
+  return ShipVsOut(clip_pos, wn, out_col, glow, uvc.xy, rest_pos, out_lamp, seed, ids)
+}
+
+@fragment
+fn fs_ships(fin: ShipVsOut, @builtin(front_facing) is_front: bool, u: SceneUniforms) -> Vec4 {
+  let ndc = Vec2(fin.clip_pos.x * u.env1.z - 1.0, 1.0 - fin.clip_pos.y * u.env1.w)
+  let inv_w = 1.0 / max(fin.clip_pos.w, 0.0001)
+  let world_pos = u.cam_pos.xyz + (u.cam_fwd.xyz + u.cam_right.xyz * ndc.x + u.cam_up.xyz * ndc.y) * inv_w
+  return ship_shade_surface(
+    fin.clip_pos.xy,
+    world_pos,
+    fin.world_norm,
+    fin.base_color,
+    fin.glow,
+    fin.local_uv,
+    fin.local_pos,
+    fin.lamp,
+    fin.seed,
+    fin.ids,
+    is_front,
+    u.cam_pos.xyz,
+    u.sun_dir.xyz,
+    u.env0,
+    u.env1
+  )
+}
+
+@fragment
+fn fs_ships_cutout(fin: ShipVsOut, @builtin(front_facing) is_front: bool, u: SceneUniforms) -> Vec4 {
+  let mat_id = fin.ids & u32(15)
+  let sail = (fin.ids >> u32(8)) & u32(7)
+  if mat_id == u32(3) and (sail & u32(3)) == u32(3) {
+    if ship_canvas_cut(fin.local_uv, fin.seed, (sail & u32(4)) != u32(0)) < 0.0 {
+      discard
+    }
+  }
+  let ndc = Vec2(fin.clip_pos.x * u.env1.z - 1.0, 1.0 - fin.clip_pos.y * u.env1.w)
+  let inv_w = 1.0 / max(fin.clip_pos.w, 0.0001)
+  let world_pos = u.cam_pos.xyz + (u.cam_fwd.xyz + u.cam_right.xyz * ndc.x + u.cam_up.xyz * ndc.y) * inv_w
+  return ship_shade_surface(
+    fin.clip_pos.xy,
+    world_pos,
+    fin.world_norm,
+    fin.base_color,
+    fin.glow,
+    fin.local_uv,
+    fin.local_pos,
+    fin.lamp,
+    fin.seed,
+    fin.ids,
+    is_front,
+    u.cam_pos.xyz,
+    u.sun_dir.xyz,
+    u.env0,
+    u.env1
+  )
+}

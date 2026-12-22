@@ -1,0 +1,200 @@
+// Section damage, breach transitions, sinking wreckage bursts, and match outcome updates.
+
+use "hull-engine/core/slab.hull"
+use "hull-engine/core/physics.hull"
+use "hull-engine/parts/nn/rl_slab.hull"
+use "../content/defs.hull"
+use "./schema.hull"
+use "./transitions.hull"
+
+fn damage_section(
+  raw_victim: i32,
+  attacker_slot: i32,
+  px: f32,
+  py: f32,
+  pz: f32,
+  raw_dmg: f32
+) {
+  if raw_victim < 0 or raw_victim >= 32 {
+    return
+  }
+  let victim = raw_victim & 31
+  if not is_ship_active(Ships.status[victim]) {
+    return
+  }
+  let dmg = if Ships.brace_timer[victim] > 0.0 {
+    raw_dmg * 0.65
+  } else {
+    raw_dmg
+  }
+
+  // Map impact point into victim local frame to select exact HullSection (0..5)
+  let cy = cos(Ships.yaw[victim])
+  let sy = sin(Ships.yaw[victim])
+  let rx = px - Ships.x[victim]
+  let ry = py - Ships.y[victim]
+  let rz = pz - Ships.z[victim]
+  let lx = rx * cy - rz * sy
+  let lz = rx * sy + rz * cy
+
+  let def_id = i32(Ships.def_id[victim]) & 3
+  let half_len = ShipDefs.half_len[def_id]
+  let mut sec_kind: i32 = 1
+  if ry > 3.4 {
+    sec_kind = 5
+  } else if lz > half_len * 0.45 {
+    sec_kind = 0
+  } else if lx < 0.0 {
+    sec_kind = if lz >= 0.0 {
+      1
+    } else {
+      2
+    }
+  } else {
+    sec_kind = if lz >= 0.0 {
+      3
+    } else {
+      4
+    }
+  }
+
+  let sec_idx = (victim * 6 + sec_kind) & 255
+  let prev_st = HullSections.state[sec_idx]
+  HullSections.hp[sec_idx] = max(0.0, HullSections.hp[sec_idx] - dmg)
+  let new_st = next_section_state(HullSections.hp[sec_idx], HullSections.max_hp[sec_idx])
+  HullSections.state[sec_idx] = new_st
+
+  Ships.hp[victim] = max(0.0, Ships.hp[victim] - dmg)
+  if attacker_slot == 0 {
+    Episode.damage_dealt[0] += dmg
+  }
+  if victim == 0 {
+    Episode.damage_taken[0] += dmg
+    Camera.shake[0] = min(Camera.shake[0] + 0.35, 1.4)
+  }
+
+  // Wood splinter burst VFX + hit SFX
+  push_vfx(
+    u32(3),
+    px,
+    py,
+    pz,
+    (core_rand_f32() - 0.5) * 6.0,
+    3.5,
+    (core_rand_f32() - 0.5) * 6.0,
+    1.1,
+    u32(4286272856)
+  )
+  push_sound(u32(3), px, py, pz, 0.85, 0.9 + core_rand_f32() * 0.2)
+
+  // Detect fresh section breach transition via exhaustive match
+  let was_breached = match prev_st {
+    SectionState.Breached => true
+    SectionState.Intact | SectionState.Cracked => false
+  }
+  let now_breached = match new_st {
+    SectionState.Breached => true
+    SectionState.Intact | SectionState.Cracked => false
+  }
+
+  if not was_breached and now_breached {
+    Ships.breached_count[victim] += u32(1)
+    if sec_kind == 5 {
+      set_sail_state(victim, SailState.Torn)
+    }
+    for k in 0..3 {
+      let dvx = (core_rand_f32() - 0.5) * 7.5
+      let dvy = 2.8 + core_rand_f32() * 3.5
+      let dvz = (core_rand_f32() - 0.5) * 7.5
+      spawn_debris_internal(
+        px,
+        py + 0.5,
+        pz,
+        dvx,
+        dvy,
+        dvz,
+        0.85 + core_rand_f32() * 0.45,
+        u32(k)
+      )
+    }
+    push_sound(u32(4), px, py, pz, 1.0, 0.82)
+  }
+
+  if Ships.hp[victim] <= 0.0 or Ships.breached_count[victim] >= u32(3) {
+    set_ship_status(victim, ShipStatus.Sinking)
+    set_sail_state(victim, SailState.Torn)
+    for k in 0..5 {
+      let dvx = (core_rand_f32() - 0.5) * 9.0
+      let dvy = 3.5 + core_rand_f32() * 4.5
+      let dvz = (core_rand_f32() - 0.5) * 9.0
+      spawn_debris_internal(
+        Ships.x[victim],
+        Ships.y[victim] + 1.2,
+        Ships.z[victim],
+        dvx,
+        dvy,
+        dvz,
+        1.0 + core_rand_f32() * 0.5,
+        u32(k)
+      )
+    }
+    if Match.ship_count[0] <= 4 {
+      Clock.freeze_ticks[0] = u32(2)
+    }
+  }
+}
+
+fn update_match_outcome() {
+  let mut t0_alive: i32 = 0
+  let mut t1_alive: i32 = 0
+  let mut t1_hp_sum: f32 = 0.0
+  let mut t1_max_sum: f32 = 0.0
+  let mut n = i32(Ships.len)
+  if n > 32 {
+    n = 32
+  }
+  for i in 0..n {
+    let s = i32(Ships.order[i]) & 31
+    if is_ship_active(Ships.status[s]) {
+      if Ships.team[s] == u32(0) {
+        t0_alive += 1
+      } else {
+        t1_alive += 1
+        t1_hp_sum += Ships.hp[s]
+      }
+    }
+    if Ships.team[s] != u32(0) {
+      t1_max_sum += Ships.max_hp[s]
+    }
+  }
+
+  let new_ms = next_match_phase(
+    Match.state[0],
+    t0_alive,
+    t1_alive,
+    Clock.tick[0],
+    Match.max_ticks[0]
+  )
+  Match.state[0] = new_ms
+  let out_code = match_outcome_code(new_ms)
+  Episode.tick[0] = Clock.tick[0]
+  Episode.outcome[0] = out_code
+  Episode.done[0] = if out_code != u32(0) {
+    u32(1)
+  } else {
+    u32(0)
+  }
+  let mut winner: u32 = u32(255)
+  if out_code == u32(1) {
+    winner = u32(0)
+  } else if out_code == u32(2) {
+    winner = u32(1)
+  }
+  Episode.winner_team[0] = winner
+  Episode.progress[0] = if t1_max_sum > 0.0 {
+    clamp(1.0 - t1_hp_sum / t1_max_sum, 0.0, 1.0)
+  } else {
+    1.0
+  }
+  Episode.score[0] = Episode.damage_dealt[0] - Episode.damage_taken[0] * 0.5
+}

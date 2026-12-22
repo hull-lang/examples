@@ -1,0 +1,179 @@
+{
+  "format": "hull-megabuf-v1",
+  "coordinateSystem": "y-up-rh",
+  "totalVertices": 9982,
+  "totalIndices": 29025,
+  "byteLength": 595248,
+  "sections": {
+    "positions": {
+      "byteOffset": 0,
+      "byteLength": 159712,
+      "stride": 16,
+      "format": "vec4<f32>"
+    },
+    "normals": {
+      "byteOffset": 159712,
+      "byteLength": 159712,
+      "stride": 16,
+      "format": "vec4<f32>"
+    },
+    "uvsColors": {
+      "byteOffset": 319424,
+      "byteLength": 159712,
+      "stride": 16,
+      "format": "vec4<f32>"
+    },
+    "indices": {
+      "byteOffset": 479136,
+      "byteLength": 116100,
+      "stride": 4,
+      "format": "u32"
+    }
+  },
+  "meshes": [
+    {
+      "name": "ship_hull",
+      "vertexOffset": 0,
+      "vertexCount": 5751,
+      "indexOffset": 0,
+      "indexCount": 16338,
+      "boundsRadius": 11.3621,
+      "aabbMin": [
+        -2.722,
+        -1.5,
+        -5.7
+      ],
+      "aabbMax": [
+        2.722,
+        4.9695,
+        10.4612
+      ]
+    },
+    {
+      "name": "ship_mast",
+      "vertexOffset": 5751,
+      "vertexCount": 1490,
+      "indexOffset": 16338,
+      "indexCount": 5112,
+      "boundsRadius": 12.1628,
+      "aabbMin": [
+        -3.75,
+        1.0862,
+        -5.2129
+      ],
+      "aabbMax": [
+        3.75,
+        12,
+        10.2094
+      ]
+    },
+    {
+      "name": "ship_sail",
+      "vertexOffset": 7241,
+      "vertexCount": 721,
+      "indexOffset": 21450,
+      "indexCount": 3390,
+      "boundsRadius": 10.9318,
+      "aabbMin": [
+        -3.5835,
+        2.533,
+        -4.3131
+      ],
+      "aabbMax": [
+        3.5704,
+        10.1865,
+        9.84
+      ]
+    },
+    {
+      "name": "sea_rock",
+      "vertexOffset": 7962,
+      "vertexCount": 955,
+      "indexOffset": 24840,
+      "indexCount": 1395,
+      "boundsRadius": 6.2871,
+      "aabbMin": [
+        -1.1015,
+        -4,
+        -1.1743
+      ],
+      "aabbMax": [
+        1.2,
+        6.2871,
+        1.5123
+      ]
+    },
+    {
+      "name": "cannonball",
+      "vertexOffset": 8917,
+      "vertexCount": 92,
+      "indexOffset": 26235,
+      "indexCount": 540,
+      "boundsRadius": 0.35,
+      "aabbMin": [
+        -0.3428,
+        -0.3428,
+        -0.3428
+      ],
+      "aabbMax": [
+        0.3428,
+        0.3428,
+        0.3428
+      ]
+    },
+    {
+      "name": "debris_plank",
+      "vertexOffset": 9009,
+      "vertexCount": 196,
+      "indexOffset": 26775,
+      "indexCount": 552,
+      "boundsRadius": 1.1359,
+      "aabbMin": [
+        -0.218,
+        -0.062,
+        -1.1137
+      ],
+      "aabbMax": [
+        0.218,
+        0.08,
+        1.1345
+      ]
+    },
+    {
+      "name": "debris_crate",
+      "vertexOffset": 9205,
+      "vertexCount": 456,
+      "indexOffset": 27327,
+      "indexCount": 684,
+      "boundsRadius": 0.9492,
+      "aabbMin": [
+        -0.548,
+        -0.548,
+        -0.548
+      ],
+      "aabbMax": [
+        0.548,
+        0.548,
+        0.548
+      ]
+    },
+    {
+      "name": "debris_barrel",
+      "vertexOffset": 9661,
+      "vertexCount": 321,
+      "indexOffset": 28011,
+      "indexCount": 1014,
+      "boundsRadius": 0.5831,
+      "aabbMin": [
+        -0.385,
+        -0.5,
+        -0.3662
+      ],
+      "aabbMax": [
+        0.385,
+        0.5,
+        0.3662
+      ]
+    }
+  ]
+}

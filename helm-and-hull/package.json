@@ -1,0 +1,41 @@
+{
+  "name": "@hull-lang/example-helm-and-hull",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "sh -c 'HULL_BIN=\"${HULL_BIN:-$(pwd)/../../hull/zig-out/bin/hull}\" HULL_NO_DOWNLOAD=1 vite'",
+    "build": "sh -c 'HULL_BIN=\"${HULL_BIN:-$(pwd)/../../hull/zig-out/bin/hull}\" HULL_NO_DOWNLOAD=1 vite build'",
+    "build:game": "sh -c 'HULL_NO_DOWNLOAD=1 \"${HULL_BIN:-$(pwd)/../../hull/zig-out/bin/hull}\" build sim.hull --target=wasm --format=esm --out=dist/helm-and-hull'",
+    "build:mlp": "sh -c 'HULL_NO_DOWNLOAD=1 \"${HULL_BIN:-$(pwd)/../../hull/zig-out/bin/hull}\" build ../../hull-engine/parts/nn/mlp_infer.hull --target=wasm --format=esm --out=dist/mlp'",
+    "build:wasm": "bun run build:game && bun run build:mlp",
+    "types": "sh -c 'HULL_BIN=\"${HULL_BIN:-$(pwd)/../../hull/zig-out/bin/hull}\" HULL_NO_DOWNLOAD=1 bunx hull-vite types . --src-dir=. --out=.hull-types/helm-and-hull.d.ts'",
+    "check:hull": "sh -c 'HULL_NO_DOWNLOAD=1 \"${HULL_BIN:-$(pwd)/../../hull/zig-out/bin/hull}\" check --budget sim.hull && HULL_NO_DOWNLOAD=1 \"${HULL_BIN:-$(pwd)/../../hull/zig-out/bin/hull}\" check render/ships.hull && HULL_NO_DOWNLOAD=1 \"${HULL_BIN:-$(pwd)/../../hull/zig-out/bin/hull}\" check render/vfx.hull'",
+    "bake:meshes": "bun assets/bake.ts --out=assets/meshes",
+    "typecheck": "bunx tsc -b tsconfig.json tsconfig.tools.json --force && bunx tsc -p net/do-server/tsconfig.json --noEmit",
+    "smoke": "sh -c 'HULL_BIN=\"${HULL_BIN:-$(pwd)/../../hull/zig-out/bin/hull}\" HULL_NO_DOWNLOAD=1 bunx hull-vite smoke . --entry=/src/main.ts --entry=/sim.hull?wasm --entry=/render/ships.hull?render --entry=/render/vfx.hull?render'",
+    "playtest": "bun harness/playtest.ts",
+    "experiment": "bun harness/experiment.ts",
+    "faults": "sh -c 'HULL_BIN=\"${HULL_BIN:-$(pwd)/../../hull/zig-out/bin/hull}\" HULL_NO_DOWNLOAD=1 bun harness/planted-faults.ts'",
+    "eval:balance": "bun harness/eval-gate.ts balance",
+    "eval:heldout": "bun harness/eval-gate.ts heldout",
+    "train:goal": "bun harness/train-nn.ts --mode goal --gens 180 --pop 64 --workers 10 --max-ticks 1200",
+    "train:curiosity": "bun harness/train-nn.ts --mode curiosity --gens 100 --pop 64 --workers 10 --max-ticks 1000",
+    "test:unit": "sh -c 'HULL_BIN=\"${HULL_BIN:-$(pwd)/../../hull/zig-out/bin/hull}\" HULL_NO_DOWNLOAD=1 bun test tests/ net/'",
+    "test:all": "bun run build:wasm && bun run types && bun run check:hull && bun run typecheck && bun run test:unit && bun run playtest && bun run experiment && bun run faults && bun run eval:balance && bun run eval:heldout && bun run build && bun run smoke"
+  },
+  "dependencies": {
+    "@hull-lang/engine": "file:../../hull-engine",
+    "@hull-lang/sdk": "file:../../hull/js/hull-sdk"
+  },
+  "devDependencies": {
+    "@hull-lang/vite": "file:../../hull/js/hull-vite",
+    "@types/node": "^22.0.0",
+    "@webgpu/types": "^0.1.60",
+    "typescript": "^5.8.0",
+    "vite": "^8.4.4"
+  },
+  "overrides": {
+    "@hull-lang/sdk": "file:../../hull/js/hull-sdk"
+  }
+}

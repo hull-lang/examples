@@ -1,0 +1,630 @@
+// Storm combat VFX shader compiled directly from `.hull` -> `render.wgsl`.
+// All 15 procedural capsule-billboard styles + procedural rain curtains in one
+// premultiplied-alpha instanced draw. Zero texture taps, zero discard, zero
+// duplicated atmosphere or wave math (`use` sky.hull, surface.hull, pool.hull).
+
+use "hull-engine/parts/atmosphere/sky.hull"
+use "hull-engine/parts/water/surface.hull"
+use "hull-engine/parts/particles/pool.hull"
+
+uniform hull VfxUniforms[1] {
+  // xyz: cam_pos, w: sim_time
+  cam_pos: Vec4
+  // xyz: cam_right, w: height of one nominal pixel at 1 m
+  cam_right: Vec4
+  // xyz: cam_up, w: storm
+  cam_up: Vec4
+  // x: sin(wind), y: cos(wind), z: is_srgb, w: stored particle count (later instances are rain)
+  env0: Vec4
+  // Up to 4 muzzle flash lights: xyz = world pos, w = power
+  flash0: Vec4
+  flash1: Vec4
+  flash2: Vec4
+  flash3: Vec4
+  // xyz: sun_dir, w: lightning
+  sun_dir: Vec4
+  view_proj: Mat4
+}
+
+@varying
+struct VfxVsOut {
+  @builtin(position) clip_pos: Vec4
+  // xy: capsule coordinates in radii, z: height above the sea in metres
+  @location(0) local: Vec3
+  // Muzzle-flash light reaching this corner
+  @location(1) kindle: f32
+  // rgb: haze color, w: haze amount
+  @location(2) @interpolate(flat) haze: Vec4
+  // rgb: sunlight, w: how directly camera looks toward sun
+  @location(3) @interpolate(flat) sun: Vec4
+  // xyz: sun direction in quad frame (along, across, toward camera), w: segment length in radii
+  @location(4) @interpolate(flat) frame: Vec4
+  @location(5) @interpolate(flat) life: Vec4
+  // x: soot, y: age in seconds, z: lightning, w: radius in metres
+  @location(6) @interpolate(flat) look: Vec4
+  @location(7) @interpolate(flat) style: u32
+}
+
+@shared
+fn vfx_hash31(n: u32) -> Vec3 {
+  let a = sky_mix_u32(n)
+  let b = sky_mix_u32(wrapping_add(n, u32(0x9e3779b9)))
+  let c = sky_mix_u32(wrapping_add(n, u32(0x3c6ef372)))
+  return Vec3(a, b, c)
+}
+
+// Height of a tilted flat decal card at `offset` metres from `center` over shared `wave_height`.
+@shared
+fn vfx_sea_card_height(center: Vec2, offset: Vec2, radius: f32, t: f32, storm: f32) -> f32 {
+  let east = wave_height(center.x + radius, center.y, t, storm)
+  let west = wave_height(center.x - radius, center.y, t, storm)
+  let north = wave_height(center.x, center.y + radius, t, storm)
+  let south = wave_height(center.x, center.y - radius, t, storm)
+  let slope = Vec2(east - west, north - south) * (0.5 / radius)
+  let mean = (east + west + north + south) * 0.25
+  let mut lift = wave_height(center.x, center.y, t, storm) - mean
+  lift = max(lift, abs(east + west - north - south) * 0.25)
+  for i in 0..4 {
+    let di = u32(i)
+    let d = (Vec2(f32(di & u32(1)), f32(di >> u32(1))) - Vec2(0.5)) * (radius * 1.1)
+    let p = center + d
+    lift = max(lift, wave_height(p.x, p.y, t, storm) - mean - dot(slope, d))
+  }
+  return mean + lift + dot(slope, offset) + 0.05
+}
+
+// Four lattice values + analytic gradient using shared `sky_cell_values`.
+@shared
+fn vfx_noise_slope(p: Vec2) -> Vec3 {
+  let c = sky_cell_values(floor(p))
+  let f = fract(p)
+  let u = f * f * (Vec2(3.0) - f * 2.0)
+  let rows = mix(c.xz, c.yw, u.x)
+  let slope = Vec2(mix(c.y - c.x, c.w - c.z, u.y), rows.y - rows.x) * (f * (Vec2(1.0) - f) * 6.0)
+  return Vec3(mix(rows.x, rows.y, u.y), slope)
+}
+
+@shared
+fn vfx_noise(p: Vec2) -> f32 {
+  return vfx_noise_slope(p).x
+}
+
+@shared
+fn vfx_octave(p: Vec2) -> Vec2 {
+  return Vec2(1.91 * p.x - 1.28 * p.y, 1.28 * p.x + 1.91 * p.y) + Vec2(7.2, -3.4)
+}
+
+@shared
+fn vfx_fine_noise(p: Vec2, cells_per_pixel: f32) -> f32 {
+  return mix(vfx_noise(p), 0.5, smoothstep(0.44, 1.32, cells_per_pixel))
+}
+
+@shared
+fn vfx_fbm(p: Vec2, footprint: f32) -> Vec3 {
+  let a = vfx_noise_slope(p)
+  let q = vfx_octave(p) + Vec2(0.74, -0.58) * a.x
+  let b = vfx_noise_slope(q)
+  let c = vfx_fine_noise(vfx_octave(q) + Vec2(b.x * 0.81), footprint * 5.3)
+  let slope = a.yz * 0.62 + Vec2(0.83 * b.y + 0.56 * b.z, 0.83 * b.z - 0.56 * b.y) * 0.38
+  return Vec3(0.52 * a.x + 0.31 * b.x + 0.17 * c, slope)
+}
+
+// Black-body ramp from dull red through orange to white-gold.
+@shared
+fn vfx_fire(h: f32) -> Vec3 {
+  return Vec3(1.90, 0.40, 0.045) * h + Vec3(5.2, 3.7, 1.55) * (h * h * h)
+}
+
+@shared
+fn vfx_storm_ambient(up: f32, lightning: f32) -> Vec3 {
+  let hemi = clamp(up * 0.5 + 0.5, 0.0, 1.0)
+  return mix(Vec3(0.026, 0.050, 0.066), Vec3(0.150, 0.192, 0.285), hemi)
+    + Vec3(0.46, 0.62, 1.00) * (lightning * (0.30 + 0.70 * hemi))
+}
+
+@shared
+fn vfx_water_light(sun: Vec4, light: f32, up: f32, thin: f32, lightning: f32, kindle: f32) -> Vec3 {
+  let foam = Vec3(0.74, 0.82, 0.86)
+  let flash_light = Vec3(2.5, 1.08, 0.31)
+  return foam * (sun.rgb * (light * 0.50 + sun.w * thin * 0.85) + vfx_storm_ambient(up, lightning) * 1.60 + flash_light * (kindle * 0.8))
+}
+
+// Style 1: Sea glow under muzzle flash (block = cover * 0.2).
+@shared
+fn vfx_shade_sea_glow(p: Vec2, life: Vec4) -> Vec4 {
+  let r2 = dot(p, p)
+  let falloff = max(1.0 - r2, 0.0)
+  let glint = vfx_noise(p * Vec2(13.0, 9.0) + Vec2(life.y * 40.0)) * 0.6 + vfx_noise(p * 31.0 - Vec2(life.y * 17.0)) * 0.4
+  let fade = 1.0 - smoothstep(0.45, 1.0, life.x)
+  let lit = falloff * falloff * falloff * smoothstep(0.25, 0.95, glint + 0.20 * falloff) * fade * life.w
+  return Vec4(Vec3(1.05, 0.125, 0.008), clamp(lit * 0.50, 0.0, 1.0))
+}
+
+// Styles 2 & 3: Gunsmoke, hit dust, and hull fire smoke (block = cover).
+@shared
+fn vfx_shade_smoke(p: Vec2, px: f32, sun: Vec4, frame: Vec4, life: Vec4, look: Vec4, kindle: f32) -> Vec4 {
+  let r2 = dot(p, p)
+  if r2 >= 1.0 {
+    return Vec4(0.0)
+  }
+  let t = life.x
+  let seed = life.y
+  let soot = look.x
+  let seconds = look.y
+  let drift = Vec2((seed - 0.5) * 0.67, -0.50) * seconds
+  let freq = 2.1 + seed * 0.9 + 0.35 * t
+  let q = p * freq + Vec2(seed * 57.0, seed * 23.7) + drift
+  let cloud = vfx_fbm(q, px * freq)
+  let curl = vfx_fine_noise(vfx_octave(q * 3.4) + Vec2(cloud.x * 2.6) - drift * 1.6, px * freq * 7.8)
+  let fold = cloud.x + (curl - 0.5) * 0.17
+  let mass = 0.60 - r2 + (fold - 0.5) * 1.70 - t * t * 0.42
+  let cover = smoothstep(-0.18, 0.42, mass) * (1.0 - smoothstep(0.55, 1.0, r2))
+
+  let relief = p - cloud.yz * 0.80
+  let sky = clamp(0.44 + relief.y * 0.62 + (fold - 0.5) * 0.80, 0.0, 1.0)
+  let key = clamp(0.22 + dot(relief, frame.xy) * 0.84 + frame.z * 0.12, 0.0, 1.0)
+  let thin = 1.0 - smoothstep(-0.05, 0.55, mass)
+  let lining = key * key * (0.30 + 1.05 * thin) + sun.w * thin * 0.30
+  let slate = mix(1.0, 0.60, smoothstep(0.15, 1.8, seconds))
+  let powder = Vec3(0.94, 0.93, 0.92) * slate
+  let albedo = mix(powder, Vec3(0.115, 0.105, 0.105), soot)
+  let fill = mix(Vec3(0.036, 0.047, 0.062), Vec3(0.300, 0.342, 0.405), sky)
+    + Vec3(0.46, 0.62, 1.00) * (look.z * (0.25 + 0.55 * sky))
+  let flash_light = Vec3(2.5, 1.08, 0.31)
+  let glow = (0.62 + 0.38 * fold) * (1.0 - 0.35 * sky)
+  let color = albedo * (fill + sun.rgb * (0.40 * lining))
+    + (flash_light * (mix(0.34, 0.14, soot) * kindle) + Vec3(1.55, 0.56, 0.115) * life.z) * glow
+
+  let open = smoothstep(0.006, 0.055, seconds)
+  let fade = 1.0 - smoothstep(0.38, 1.0, t)
+  let alpha = clamp(cover * (0.62 + 0.42 * fold) * open * fade * life.w, 0.0, 1.0)
+  return Vec4(color, alpha)
+}
+
+// Style 4: Towering splash geyser column (block = cover).
+@shared
+fn vfx_shade_column(p: Vec2, px: f32, sun: Vec4, frame: Vec4, life: Vec4, look: Vec4, kindle: f32) -> Vec4 {
+  let age = life.x
+  let climb = (p.x + 1.0) / (frame.w + 2.0)
+  let ride = look.y * (3.4 - 2.3 * look.y)
+  let seed = Vec2(life.y * 71.0, life.y * 43.0)
+  let sway = vfx_noise(Vec2(p.x * 0.55 - ride * 0.4, 5.3) + seed) - 0.5
+  let side = p.y + sway * 0.50 * climb
+  let foam = vfx_fbm(Vec2(side * 2.5, p.x * 1.55 - ride) + seed, px * 2.5)
+  let spit = vfx_fine_noise(Vec2(side * 11.0, p.x * 6.5 - ride * 4.0) - seed, px * 11.0)
+  let fingers = vfx_noise(Vec2(side * 2.4, 3.1) + seed) * 0.62 + vfx_noise(Vec2(side * 6.2, 7.7) + seed) * 0.38
+
+  let width = 0.40 + 0.46 * exp(-climb * 5.5) + 0.27 * climb + 0.12 * age
+  let radial = abs(side) / width
+  let crown = (0.60 + 0.46 * fingers) * (1.0 - 0.45 * radial * radial)
+  let decay = smoothstep(0.42, 1.0, age)
+  let mass = min((1.0 - radial) * 1.7, (crown - climb) * 2.7) + (foam.x - 0.5) * 2.1 + (spit - 0.5) * 0.75 - decay * 1.15
+  let rim = (1.0 - smoothstep(0.80, 1.0, abs(p.y))) * smoothstep(0.0, 0.10, 1.0 - climb)
+  let density = max(smoothstep(0.0, 0.85, mass), smoothstep(-0.85, 0.45, mass) * 0.34) * rim
+
+  let round_n = clamp(side / width, -1.0, 1.0)
+  let form = round_n * frame.y * 0.45 + sqrt(1.0 - round_n * round_n) * max(frame.z, 0.0) * 0.35
+  let relief = -(foam.z * frame.x + foam.y * frame.y) * 0.48
+  let light = clamp(0.34 + form + relief + (spit - 0.5) * 0.45, 0.0, 1.0)
+  let solid = smoothstep(0.7, 1.7, mass) * (1.0 - climb)
+  let tint = mix(Vec3(1.0), Vec3(0.40, 0.64, 0.68), solid * 0.55)
+  let radiance = vfx_water_light(sun, light, foam.x * 1.5 - 0.6, 1.0 - density, look.z, kindle) * tint * (0.42 + 0.75 * foam.x + 0.25 * spit)
+  let cover = clamp(density * (1.0 - smoothstep(0.62, 1.0, age)) * life.w, 0.0, 1.0)
+  return Vec4(radiance, cover)
+}
+
+// Style 5: Wide waterline foam skirt (block = cover).
+@shared
+fn vfx_shade_skirt(p: Vec2, px: f32, sun: Vec4, frame: Vec4, life: Vec4, look: Vec4, kindle: f32) -> Vec4 {
+  let age = life.x
+  let seed = Vec2(life.y * 37.0, life.y * 59.0)
+  let q = Vec2(p.y * 3.6, p.x * 3.0 - look.y * 0.9) + seed
+  let foam = vfx_fbm(q, px * 3.6)
+  let spit = vfx_fine_noise(Vec2(p.y * 15.0, p.x * 8.0 - look.y * 3.0) - seed, px * 15.0)
+  let finger = vfx_noise(Vec2(p.y * 5.2, life.y * 91.0))
+  let top = (0.26 + 0.46 * finger) * sqrt(max(1.0 - p.y * p.y, 0.0)) * (1.0 - 0.35 * age)
+  let mass = (top - p.x) * 2.3 + (foam.x - 0.5) * 1.7 + (spit - 0.5) * 0.75 - age * age * 0.9
+  let density = smoothstep(0.0, 0.85, mass) * (1.0 - smoothstep(0.70, 1.0, abs(p.y))) * (1.0 - smoothstep(0.75, 1.0, p.x))
+  let light = clamp(0.30 + dot(p - foam.yz * 0.7, frame.xy) * 0.42 + (spit - 0.5) * 0.5, 0.0, 1.0)
+  let radiance = vfx_water_light(sun, light, 0.1 + foam.x * 0.8, 1.0 - density, look.z, kindle) * (0.55 + 0.75 * foam.x)
+  let cover = clamp(density * smoothstep(0.0, 0.05, age) * (1.0 - smoothstep(0.42, 1.0, age)) * life.w, 0.0, 1.0)
+  return Vec4(radiance, cover)
+}
+
+// Style 6: Spray mist (block = cover).
+@shared
+fn vfx_shade_mist(p: Vec2, px: f32, sun: Vec4, frame: Vec4, life: Vec4, look: Vec4, kindle: f32) -> Vec4 {
+  let r2 = dot(p, p)
+  if r2 >= 1.0 {
+    return Vec4(0.0)
+  }
+  let age = life.x
+  let q = p * 2.9 + Vec2(life.y * 61.0, life.y * 37.0 + look.y * 0.8)
+  let cloud = vfx_fbm(q, px * 2.9)
+  let grain = vfx_fine_noise(p * 9.0 + Vec2(life.y * 90.0) + Vec2(0.0, look.y * 3.0), px * 9.0)
+  let mass = 0.55 - r2 + (cloud.x - 0.5) * 1.8 + (grain - 0.5) * 0.7 - age * 0.45
+  let density = smoothstep(-0.10, 0.60, mass) * (1.0 - smoothstep(0.55, 1.0, r2))
+  let light = clamp(0.35 + dot(p - cloud.yz * 0.7, frame.xy) * 0.5, 0.0, 1.0)
+  let cover = clamp(density * smoothstep(0.0, 0.05, age) * (1.0 - smoothstep(0.30, 1.0, age)) * life.w, 0.0, 1.0)
+  return Vec4(vfx_water_light(sun, light * 0.85, p.y, 1.0 - density, look.z, kindle), cover)
+}
+
+// Style 7: Loose string of spray droplets (block = cover).
+@shared
+fn vfx_shade_drops(p: Vec2, sun: Vec4, frame: Vec4, life: Vec4, look: Vec4, kindle: f32) -> Vec4 {
+  let age = life.x
+  let u = (p.x + 1.0) / (frame.w + 2.0)
+  let seed = Vec2(life.y * 83.0, life.y * 31.0)
+  let beads = vfx_noise(Vec2(p.x * 1.9, p.y * 4.0) + seed) * 0.45 + vfx_noise(Vec2(p.x * 4.6, p.y * 9.0) - seed) * 0.55
+  let taper = (1.0 - p.y * p.y) * smoothstep(0.0, 0.55, u) * (1.0 - smoothstep(0.70, 1.0, u))
+  let density = smoothstep(0.50, 0.92, beads * 0.80 + taper * 0.46 - age * 0.22)
+  let cover = clamp(max(density, taper * 0.16) * (1.0 - smoothstep(0.50, 1.0, age)) * life.w, 0.0, 1.0)
+  return Vec4(vfx_water_light(sun, 0.20 + beads * 0.60, 0.5, 0.6, look.z, kindle), cover)
+}
+
+// Style 8: Expanding surface foam ring decal (block = cover).
+@shared
+fn vfx_shade_ring(p: Vec2, sun: Vec4, life: Vec4, look: Vec4, kindle: f32) -> Vec4 {
+  let age = life.x
+  let r = length(p)
+  let seed = Vec2(life.y * 47.0, life.y * 19.0)
+  let lace = vfx_noise(p * 4.1 + seed) * 0.55 + vfx_noise(p * 11.0 - seed) * 0.45
+  let wobble = vfx_noise(p / max(r, 0.05) * 1.7 + seed)
+  let lip = (1.0 - smoothstep(0.0, 0.15 + 0.12 * age, abs(r - 0.62 - wobble * 0.22 - (lace - 0.5) * 0.24))) * smoothstep(0.22, 0.62, wobble + 0.25 * (1.0 - age))
+  let boil = (1.0 - smoothstep(0.10, 0.82, r)) * (1.0 - age * 0.50)
+  let foam = smoothstep(0.38, 0.84, lace * 0.75 + max(lip * 0.42, boil * 0.62) - age * 0.26)
+  let cover = clamp(foam * max(lip, boil) * (1.0 - smoothstep(0.88, 1.0, r)) * (1.0 - smoothstep(0.35, 1.0, age)) * life.w, 0.0, 1.0)
+  return Vec4(vfx_water_light(sun, 0.22 + lace * 0.25, 0.75, 0.2, look.z, kindle), cover)
+}
+
+// Style 9: Wood splinters and rock chips (block = cover).
+@shared
+fn vfx_shade_splinter(p: Vec2, fw: Vec2, sun: Vec4, frame: Vec4, life: Vec4, look: Vec4, kindle: f32) -> Vec4 {
+  let u = clamp(p.x / max(frame.w, 0.001), 0.0, 1.0)
+  let split = vfx_noise(Vec2(p.y * 2.4 + life.y * 50.0, life.y * 31.0))
+  let half_w = mix(0.90, 0.10, smoothstep(0.30 + 0.45 * split, 1.0, u)) * (0.75 + 0.25 * vfx_noise(Vec2(p.x * 0.9, life.y * 77.0)))
+  let edge = min((half_w - abs(p.y)) / max(fw.y, 0.0001), min(p.x + 0.2, frame.w + 0.2 - p.x) / max(fw.x, 0.0001))
+  let grain = vfx_noise(Vec2(p.x * 0.7, p.y * 5.0) + Vec2(life.y * 60.0))
+  let oak = mix(Vec3(0.045, 0.022, 0.010), Vec3(0.185, 0.098, 0.044), smoothstep(0.45, 0.80, grain + 0.25 * (1.0 - u)))
+  let wood = mix(oak, Vec3(0.115, 0.118, 0.125), look.x)
+  let facing = clamp(0.45 + 0.55 * frame.y * sign(p.y + 0.001) + 0.30 * frame.z, 0.05, 1.0)
+  let flash_light = Vec3(2.5, 1.08, 0.31)
+  let radiance = wood * (sun.rgb * facing + vfx_storm_ambient(0.3, look.z) * 1.4 + flash_light * kindle)
+    + vfx_fire(0.55) * (life.z * smoothstep(0.55, 1.0, u))
+  let cover = clamp(clamp(edge + 0.5, 0.0, 1.0) * (1.0 - smoothstep(0.75, 1.0, life.x)) * life.w, 0.0, 1.0)
+  return Vec4(radiance, cover)
+}
+
+// Style 10: Glowing hot spark streak (block = 0).
+@shared
+fn vfx_shade_spark(p: Vec2, seg: f32, life: Vec4) -> Vec4 {
+  let u = clamp((p.x + 1.0) / (seg + 2.0), 0.0, 1.0)
+  let line = max(1.0 - p.y * p.y, 0.0)
+  let tail = u * u * (1.0 - smoothstep(0.90, 1.0, u))
+  let twinkle = 0.72 + 0.28 * sin(life.x * 47.0 + life.y * 6.2831853)
+  let heat = (1.25 - life.x) * (0.55 + 0.75 * tail) * twinkle
+  let cover = clamp(line * tail * 1.25 * (1.0 - life.x * life.x) * life.w, 0.0, 1.0)
+  return Vec4(vfx_fire(heat), cover)
+}
+
+// Style 12: Lingering smoke thread behind a shot (block = cover).
+@shared
+fn vfx_shade_thread(p: Vec2, sun: Vec4, frame: Vec4, life: Vec4, look: Vec4, kindle: f32) -> Vec4 {
+  let age = life.x
+  let along = p.x * look.w
+  let wander = (vfx_noise(Vec2(along * 0.55 + life.y * 90.0, look.y * 1.3)) - 0.5) * 0.9 * smoothstep(0.0, 0.4, age)
+  let fray = vfx_noise(Vec2(along * 1.5 + life.y * 40.0, p.y * 1.5 - look.y * 0.8)) * 0.6
+    + vfx_noise(Vec2(along * 3.7 - life.y * 40.0, p.y * 3.3 + look.y)) * 0.4
+  let side = abs(p.y + wander)
+  let ends = smoothstep(-1.0, 0.6, p.x) * smoothstep(-1.0, 0.6, frame.w - p.x)
+  let density = smoothstep(0.05, 0.95, 1.0 - side * 1.35 + (fray - 0.5) * 1.3 - age * 0.35) * ends * (1.0 - smoothstep(0.86, 1.0, abs(p.y)))
+  let flash_light = Vec3(2.5, 1.08, 0.31)
+  let radiance = Vec3(0.54, 0.53, 0.52) * (sun.rgb * (0.12 + 0.38 * fray + 0.6 * sun.w) + vfx_storm_ambient(0.35 - p.y * 0.3, look.z) + flash_light * kindle)
+  let cover = clamp(density * (1.0 - smoothstep(0.25, 1.0, age)) * life.w, 0.0, 1.0)
+  return Vec4(radiance, cover)
+}
+
+// Style 13: Hull fire flame tongue (block = cover * 0.62).
+@shared
+fn vfx_shade_flame(p: Vec2, seg: f32, life: Vec4, look: Vec4) -> Vec4 {
+  let climb = clamp((p.x + 1.0) / (seg + 2.0), 0.0, 1.0)
+  let seed = Vec2(life.y * 67.0, life.y * 23.0)
+  let rise = look.y * 4.6
+  let lick = vfx_noise(Vec2(p.x * 1.15 - rise, p.y * 1.6) + seed)
+  let tongue = vfx_noise(Vec2(p.x * 2.7 - rise * 1.7, p.y * 3.4) - seed)
+  let side = p.y + (lick - 0.5) * 1.15 * climb
+  let width = 0.78 * sqrt(climb + 0.02) * (1.0 - climb) * 2.1 + 0.04
+  let body = 1.0 - abs(side) / width + (tongue - 0.5) * 0.95 - climb * 0.35 - life.x * life.x * 0.8
+  let rim = (1.0 - smoothstep(0.80, 1.0, abs(p.y))) * smoothstep(0.0, 0.08, climb) * (1.0 - smoothstep(0.90, 1.0, climb))
+  let shape = smoothstep(0.0, 0.42, body) * rim
+  let heat = clamp(body * 0.55 + 0.12 - climb * 0.28, 0.0, 0.62)
+  let cover = clamp(shape * smoothstep(0.0, 0.10, life.x) * (1.0 - smoothstep(0.55, 1.0, life.x)) * life.w, 0.0, 1.0)
+  return Vec4(vfx_fire(heat + 0.20), cover)
+}
+
+// Style 14: Procedural rain streak (block = cover * 0.5).
+@shared
+fn vfx_shade_rain(p: Vec2, seg: f32, sun: Vec4, look: Vec4, life: Vec4, kindle: f32) -> Vec4 {
+  let u = clamp((p.x + 1.0) / (seg + 2.0), 0.0, 1.0)
+  let line = max(1.0 - p.y * p.y, 0.0) * u * (1.0 - u) * 4.0
+  let radiance = Vec3(0.21, 0.27, 0.36) + sun.rgb * (0.04 + 0.45 * sun.w)
+    + Vec3(0.46, 0.62, 1.00) * look.z + Vec3(1.6, 0.68, 0.20) * kindle
+  let cover = clamp(line * 0.225 * life.w, 0.0, 1.0)
+  return Vec4(radiance, cover)
+}
+
+@vertex
+fn vs_vfx(
+  @builtin(vertex_index) vi: u32,
+  @builtin(instance_index) ii: u32,
+  u: VfxUniforms,
+  particles: VfxParticles
+) -> VfxVsOut {
+  let corner = Vec2(f32(vi & u32(1)), f32(vi >> u32(1)) * 2.0 - 1.0)
+  let stored = u32(u.env0.w)
+  let t = u.cam_pos.w
+  let storm = u.cam_up.w
+
+  let mut pr = Vec4(0.0)
+  let mut axl = Vec4(0.0)
+  let mut plife = Vec4(0.0)
+  let mut plook = Vec4(0.0)
+
+  if ii < stored {
+    let slot = ii & u32(4095)
+    pr = particles.pos_radius[slot]
+    axl = particles.axis_len[slot]
+    plife = particles.life[slot]
+    plook = particles.look[slot]
+    // Cull dead or delayed GPU-pool slots cleanly at vertex stage.
+    if plife.w <= 0.0001 or plife.x < 0.0 {
+      return VfxVsOut(Vec4(2.0, 2.0, 2.0, 1.0), Vec3(0.0), 0.0, Vec4(0.0), Vec4(0.0), Vec4(0.0), Vec4(0.0), Vec4(0.0), u32(14))
+    }
+  } else {
+    // Procedural world-anchored rain streak wrapping around camera frustum.
+    let rid = ii - stored
+    let h = vfx_hash31(wrapping_add(wrapping_mul(rid, u32(7919)), u32(17)))
+    let g = vfx_hash31(wrapping_add(wrapping_mul(rid, u32(104729)), u32(5)))
+    let storm_c = clamp(storm, 0.0, 1.5)
+    let fwd = cross(u.cam_up.xyz, u.cam_right.xyz)
+    let box_sz = Vec3(36.0, 22.0, 36.0)
+    let mid = u.cam_pos.xyz + Vec3(fwd.x * 19.0, -1.5, fwd.z * 19.0)
+    let blow = 7.0 + 6.0 * storm_c
+    let vel = Vec3(u.env0.x * blow, -27.0 - 7.0 * g.x, u.env0.y * blow)
+    let cell = fract(h + (vel * t - mid) / box_sz) - Vec3(0.5)
+    let face = Vec3(1.0) - smoothstep(Vec3(0.38), Vec3(0.5), abs(cell))
+    let strength = face.x * face.y * face.z * (0.70 + 0.30 * g.z) * smoothstep(0.15, 0.85, storm_c)
+    pr = Vec4(mid + cell * box_sz, 0.013)
+    axl = Vec4(normalize(-vel), 0.50 + 0.55 * g.y)
+    plife = Vec4(0.5, g.z, 0.0, strength)
+    plook = Vec4(14.0, 0.0, 0.0, 0.0)
+  }
+
+  let style = u32(plook.x + 0.5)
+  let lightning = u.sun_dir.w
+  let sun_dir = normalize(u.sun_dir.xyz)
+  let mut center = pr.xyz
+
+  // Column (4) and skirt (5) ride the shared swell under them.
+  if style == u32(4) or style == u32(5) {
+    center.y = wave_height(center.x, center.z, t, storm) - select(0.5, 0.0, style == u32(5))
+  }
+
+  let to_center = center - u.cam_pos.xyz
+  let dist = max(length(to_center), 0.01)
+  let view = to_center / dist
+
+  // Hold sub-pixel streaks near pixel width and dim coverage proportionally to stop shimmer.
+  let wanted = pr.w
+  let pixel = dist * u.cam_right.w
+  let mut radius = wanted
+  let mut coverage: f32 = 1.0
+  if style == u32(14) or style == u32(10) or style == u32(9) {
+    radius = max(wanted, pixel * 0.85)
+    coverage = wanted / radius
+  } else if style == u32(11) or style == u32(12) {
+    radius = max(wanted, pixel * 1.9)
+    coverage = sqrt(wanted / radius)
+  }
+
+  let mut ax = u.cam_right.xyz
+  let mut seg: f32 = 0.0
+  if axl.w > 0.0 {
+    let flat_axis = axl.xyz - view * dot(axl.xyz, view)
+    let shown = length(flat_axis)
+    seg = axl.w * shown
+    ax = mix(ax, flat_axis / max(shown, 0.0001), step(0.02, shown))
+  }
+  ax = normalize(ax - view * dot(ax, view))
+  let mut ay = cross(ax, view)
+  let is_decal = style == u32(8) or style == u32(1)
+  if is_decal {
+    ax = Vec3(1.0, 0.0, 0.0)
+    ay = Vec3(0.0, 0.0, 1.0)
+  }
+
+  let along = mix(-radius, seg + radius, corner.x)
+  let mut wp = center + ax * along + ay * (corner.y * radius)
+  let sea = wave_height(wp.x, wp.z, t, storm)
+  if is_decal {
+    wp.y = vfx_sea_card_height(center.xz, wp.xz - center.xz, radius, t, storm)
+  }
+
+  let mut clip_pos = u.view_proj * Vec4(wp, 1.0)
+  if plook.w > 0.0 {
+    let ray = wp - u.cam_pos.xyz
+    let ray_len = max(length(ray), 0.01)
+    let near_wp = wp - ray * (min(plook.w, ray_len * 0.5) / ray_len)
+    let pulled = u.view_proj * Vec4(near_wp, 1.0)
+    if pulled.w > 0.6 and clip_pos.w > 0.6 {
+      clip_pos.z = pulled.z / max(pulled.w, 0.6) * clip_pos.w
+    }
+  }
+
+  // Up to 4 muzzle flash lights kindling nearby smoke and spray.
+  let mut kindle: f32 = 0.0
+  for fi in 0..4 {
+    let mut fl = u.flash0
+    if fi == 1 {
+      fl = u.flash1
+    } else if fi == 2 {
+      fl = u.flash2
+    } else if fi == 3 {
+      fl = u.flash3
+    }
+    let d = fl.xyz - wp
+    kindle = kindle + fl.w / (1.0 + 0.16 * dot(d, d))
+  }
+
+  let to_sun = max(dot(view, sun_dir), 0.0)
+  let out_local = Vec3(along / radius, corner.y, wp.y - sea)
+  let out_kindle = 1.3 * kindle / (1.3 + kindle)
+  let out_haze = Vec4(storm_horizon(view, sun_dir, storm, lightning, t), storm_fog(dist))
+  let out_sun = Vec4(Vec3(2.05, 1.16, 0.56) * sun_break(center.xz, t), to_sun * to_sun * to_sun * to_sun)
+  let out_frame = Vec4(dot(sun_dir, ax), dot(sun_dir, ay), -dot(sun_dir, view), seg / radius)
+
+  let mut lens = smoothstep(3.0, 11.0, dist)
+  if style == u32(14) {
+    lens = smoothstep(3.0, 9.0, dist)
+  } else if style == u32(2) or style == u32(3) or style == u32(6) or style == u32(5) {
+    lens = smoothstep(7.0, 25.0, dist)
+  }
+
+  let out_life = Vec4(plife.xyz, plife.w * lens * coverage)
+  let out_look = Vec4(plook.y, plook.z, lightning, radius)
+  return VfxVsOut(clip_pos, out_local, out_kindle, out_haze, out_sun, out_frame, out_life, out_look, style)
+}
+
+@fragment
+fn fs_vfx(fin: VfxVsOut, u: VfxUniforms) -> Vec4 {
+  let p = fin.local.xy
+  let fw = fwidth(p)
+  let px = max(fw.x, fw.y)
+  let life = fin.life
+  let look = fin.look
+  let style = fin.style
+
+  let mut rad = Vec3(0.0)
+  let mut cover: f32 = 0.0
+  let mut block: f32 = 0.0
+  let mut soft: f32 = 0.0
+
+  if style == u32(0) {
+    // Style 0: Muzzle flash (white-hot bore + burning gas jet + torn orange tongues).
+    let age = life.x
+    let seg = fin.frame.w
+    let r = max(length(p), 0.0001)
+    let dir = p / r
+    let spin = Vec2(life.y * 53.0, life.y * 29.0)
+    let tongue = vfx_noise(dir * 2.9 + spin) * 0.55 + vfx_noise(dir * 8.3 - spin) * 0.45
+    let ball = 0.30 + 0.62 * tongue
+    let ux = clamp(p.x / (seg + 0.9), 0.0, 1.0)
+    let roll = vfx_noise(Vec2(p.x * 1.1 - age * 3.0, p.y * 2.3) + spin)
+    let lick = vfx_noise(Vec2(p.x * 1.7 - age * 6.0, p.y * 6.4) - spin)
+    let curl = vfx_noise(Vec2(p.x * 4.1 - age * 9.0, p.y * 9.0) + spin)
+    let half_w = 0.17 + 1.70 * ux * (1.0 - ux) + 0.10 * age
+    let torn = smoothstep(0.34, 1.0, ux + (lick - 0.5) * 0.85 + (curl - 0.5) * 0.30)
+    let jet = 1.0 - abs(p.y + (roll - 0.5) * 0.60 * ux) / half_w - torn * 1.35
+    let body = max(jet * smoothstep(-0.1, 0.1, p.x), 1.0 - r / ball) + (curl - 0.5) * 0.50 * smoothstep(0.15, 0.9, r)
+    let bore = exp(-r * r * 9.0)
+    let lance = exp(-p.y * p.y * 60.0) * exp(-ux * 3.4) * smoothstep(-0.1, 0.1, p.x)
+    let core = max(bore, lance)
+    let edge = (1.0 - smoothstep(0.72, 1.0, abs(p.y))) * smoothstep(-1.0, -0.7, p.x) * (1.0 - smoothstep(0.72, 1.0, p.x - seg))
+    let shape = max(smoothstep(0.0, 0.48, body), core * 0.9) * edge
+    let halo = exp(-r * 2.3) * 0.34 * edge
+    let fade = 1.0 - smoothstep(0.60, 1.0, age)
+    let burn = clamp(body, 0.0, 1.0) * (0.55 + 0.75 * lick)
+    let gas = Vec3(2.30, 0.110, 0.005) + Vec3(1.90, 0.46, 0.035) * (burn * burn) + Vec3(7.5, 6.2, 3.7) * (core * core * (1.0 - 0.5 * age))
+    let raw_cov = max(shape, halo)
+    rad = mix(Vec3(1.70, 0.095, 0.006), gas, shape / max(raw_cov, 0.0001))
+    cover = clamp(raw_cov * fade * life.w, 0.0, 1.0)
+    block = clamp(shape * 0.92 * fade * life.w, 0.0, 1.0)
+  } else if style == u32(1) {
+    let res = vfx_shade_sea_glow(p, life)
+    rad = res.rgb
+    cover = res.w
+    block = res.w * 0.2
+  } else if style == u32(2) or style == u32(3) {
+    let res = vfx_shade_smoke(p, px, fin.sun, fin.frame, life, look, fin.kindle)
+    rad = res.rgb
+    cover = res.w
+    block = res.w
+    soft = 1.1
+  } else if style == u32(4) {
+    let res = vfx_shade_column(p, px, fin.sun, fin.frame, life, look, fin.kindle)
+    rad = res.rgb
+    cover = res.w
+    block = res.w
+    soft = 0.35
+  } else if style == u32(5) {
+    let res = vfx_shade_skirt(p, px, fin.sun, fin.frame, life, look, fin.kindle)
+    rad = res.rgb
+    cover = res.w
+    block = res.w
+    soft = 0.35
+  } else if style == u32(6) {
+    let res = vfx_shade_mist(p, px, fin.sun, fin.frame, life, look, fin.kindle)
+    rad = res.rgb
+    cover = res.w
+    block = res.w
+    soft = 0.7
+  } else if style == u32(7) {
+    let res = vfx_shade_drops(p, fin.sun, fin.frame, life, look, fin.kindle)
+    rad = res.rgb
+    cover = res.w
+    block = res.w
+  } else if style == u32(8) {
+    let res = vfx_shade_ring(p, fin.sun, life, look, fin.kindle)
+    rad = res.rgb
+    cover = res.w
+    block = res.w
+  } else if style == u32(9) {
+    let res = vfx_shade_splinter(p, fw, fin.sun, fin.frame, life, look, fin.kindle)
+    rad = res.rgb
+    cover = res.w
+    block = res.w
+  } else if style == u32(10) {
+    let res = vfx_shade_spark(p, fin.frame.w, life)
+    rad = res.rgb
+    cover = res.w
+    block = 0.0
+  } else if style == u32(11) {
+    // Style 11: Hot ribbon behind a live cannonball.
+    let seg_len: f32 = max(fin.frame.w, 0.001)
+    let ux: f32 = clamp(p.x * (1.0 / seg_len), 0.0, 1.0)
+    let wander = (vfx_noise(Vec2(p.x * 0.42 + life.y * 90.0, look.y * 1.7)) - 0.5) * 1.1 * ux
+    let fray = vfx_noise(Vec2(p.x * 0.85 + look.y * 9.0, p.y * 1.7 + life.y * 20.0))
+    let side_w: f32 = mix(0.24, 0.72, ux)
+    let side = abs(p.y + wander) * (1.0 / side_w)
+    let ends = smoothstep(-1.0, 0.0, p.x) * (1.0 - smoothstep(0.45, 1.0, ux))
+    let smoke = smoothstep(0.0, 0.75, 1.0 - side + (fray - 0.5) * 1.2) * ends
+    let hot = exp(-ux * 7.5) * exp(-side * side * 1.5) * smoothstep(-1.0, 0.2, p.x)
+    let flash_light = Vec3(2.5, 1.08, 0.31)
+    let grey = Vec3(0.52, 0.51, 0.50) * (fin.sun.rgb * (0.30 + 0.45 * fray + 0.5 * fin.sun.w) + vfx_storm_ambient(0.3, look.z) + flash_light * fin.kindle)
+    rad = mix(grey, vfx_fire(0.45 + 0.65 * hot), clamp(hot * 1.8, 0.0, 1.0))
+    cover = clamp(max(smoke * 0.52, hot) * life.w, 0.0, 1.0)
+    block = clamp(smoke * 0.48 * life.w, 0.0, 1.0)
+  } else if style == u32(12) {
+    let res = vfx_shade_thread(p, fin.sun, fin.frame, life, look, fin.kindle)
+    rad = res.rgb
+    cover = res.w
+    block = res.w
+  } else if style == u32(13) {
+    let res = vfx_shade_flame(p, fin.frame.w, life, look)
+    rad = res.rgb
+    cover = res.w
+    block = res.w * 0.62
+  } else {
+    let res = vfx_shade_rain(p, fin.frame.w, fin.sun, look, life, fin.kindle)
+    rad = res.rgb
+    cover = res.w
+    block = res.w * 0.5
+  }
+
+  let contact = select(1.0, smoothstep(0.0, max(soft, 0.001), fin.local.z), soft > 0.0)
+  let out_block = block * contact
+  let matter = clamp(block / max(cover, 0.0001), 0.0, 1.0)
+  let hazed = mix(rad, fin.haze.rgb * matter, fin.haze.w)
+  let color = storm_output(hazed, u.env0.z, fin.clip_pos.xy).rgb
+  return Vec4(color * (cover * contact), out_block)
+}

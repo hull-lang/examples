@@ -1,0 +1,241 @@
+// Helm & Hull: Deterministic SoA Storm Naval Combat Simulation entry module.
+// Thin public boundary wiring core/slab, core/physics, parts/water, content/defs, and sim/*.
+
+@budget(hull_kb: 1024, tables: 40)
+
+use "hull-engine/core/slab.hull"
+use "hull-engine/core/physics.hull"
+use "hull-engine/parts/nn/rl_slab.hull"
+use "hull-engine/parts/water/surface.hull"
+use "hull-engine/parts/water/buoyancy.hull"
+use "./content/defs.hull"
+use "./sim/schema.hull"
+use "./sim/transitions.hull"
+use "./sim/damage.hull"
+use "./sim/projectiles.hull"
+use "./sim/spawning.hull"
+use "./sim/decide.hull"
+use "./sim/sailing.hull"
+use "./sim/contacts.hull"
+use "./sim/camera.hull"
+use "./sim/observations.hull"
+use "./sim/render_stage.hull"
+
+fn step_tick_internal() {
+  // 1. Snapshot curr -> prev transforms for render interpolation
+  core_snapshot_transforms()
+
+  let dt = Clock.sim_dt[0]
+  // 2. Hitstop freeze gate: keep transforms and projectile segments frozen
+  if Clock.freeze_ticks[0] > u32(0) {
+    freeze_projectiles_prev()
+    Clock.freeze_ticks[0] -= u32(1)
+    Clock.real_dt[0] = dt
+    Camera.shake[0] = max(0.0, Camera.shake[0] - Camera.shake_decay[0] * dt)
+    return
+  }
+
+  core_clear_frame_events()
+  Clock.tick[0] += u32(1)
+  Clock.sim_time[0] += dt
+
+  // 3. Decide -> Sailing & Projectiles -> Blind Physics -> Contacts -> Camera -> AgentObs
+  stage_decide(dt)
+  stage_sailing(dt)
+  integrate_projectiles(dt)
+  sync_poses_and_colliders()
+  resolve_solid_collisions(Match.arena_radius[0])
+  sweep_projectiles(dt)
+  stage_contacts()
+  stage_late_camera(dt)
+  stage_pack_agent_obs()
+}
+
+pub action reset_match(seed: u32) effects pure {
+  spawn_match_internal(seed, 2)
+  stage_late_camera(1.0)
+  stage_pack_agent_obs()
+}
+
+pub action reset_match_ex(seed: u32, ship_count: i32) effects pure {
+  spawn_match_internal(seed, ship_count)
+  stage_late_camera(1.0)
+  stage_pack_agent_obs()
+}
+
+pub action refresh_defs() effects pure {
+  refresh_defs_internal()
+}
+
+pub action set_input(
+  slot: i32,
+  rudder: f32,
+  sail_cmd: i32,
+  aim_yaw: f32,
+  buttons: u32
+) effects pure {
+  set_input_internal(slot, rudder, sail_cmd, aim_yaw, buttons)
+}
+
+pub action spawn_debris(
+  x: f32,
+  y: f32,
+  z: f32,
+  vx: f32,
+  vy: f32,
+  vz: f32,
+  scale: f32,
+  kind: u32
+) effects pure {
+  spawn_debris_internal(x, y, z, vx, vy, vz, scale, kind)
+}
+
+pub action step_tick() effects pure {
+  step_tick_internal()
+}
+
+pub action step_ticks(count: i32) effects pure {
+  let n = clamp(count, 0, 10000)
+  for _ in 0..n {
+    step_tick_internal()
+  }
+}
+
+pub action stage_render_instances(
+  hull_voff: f32,
+  mast_voff: f32,
+  ball_voff: f32,
+  rock_voff: f32,
+  plank_voff: f32,
+  crate_voff: f32,
+  barrel_voff: f32,
+  sail_voff: f32,
+  ship_cull_r: f32
+) effects pure {
+  stage_render_instances_internal(
+    hull_voff,
+    mast_voff,
+    ball_voff,
+    rock_voff,
+    plank_voff,
+    crate_voff,
+    barrel_voff,
+    sail_voff,
+    ship_cull_r
+  )
+}
+
+pub fn get_clearance(x: f32, z: f32, r: f32) -> f32 {
+  return clearance_at(x, z, r, Match.arena_radius[0])
+}
+
+pub fn get_ship_handle(slot: i32) -> Handle(Ships) {
+  if slot < 0 or slot >= 32 {
+    return u32(0)
+  }
+  return Ships.self_h[slot & 31]
+}
+
+// Rejects null, stale, out-of-range, sinking, and sunk ship handles.
+pub fn is_ship_alive(h: Handle(Ships)) -> bool {
+  if not alive(Ships, h) {
+    return false
+  }
+  let slot = i32(h.slot)
+  if slot < 0 or slot >= 32 {
+    return false
+  }
+  let s = slot & 31
+  if Ships.self_h[s] != h {
+    return false
+  }
+  return is_ship_active(Ships.status[s])
+}
+
+fn mix_f32(h: u32, v: f32) -> u32 {
+  if not (v >= 0.0 or v < 0.0) {
+    return hash_u32(h ^ u32(3735928559))
+  }
+  let scaled = v * 4096.0
+  let q = u32(i32(floor(scaled)))
+  let frac = u32(i32(floor((scaled - floor(scaled)) * 65536.0)))
+  return hash_u32(hash_u32(h ^ q) ^ frac)
+}
+
+// Authoritative state digest covering every simulation slab column (including brace/input/latch).
+pub fn state_hash() -> u32 {
+  let mut h = hash_u32(Clock.tick[0])
+  h = hash_u32(h ^ Clock.rng_state[0])
+  h = hash_u32(h ^ Clock.freeze_ticks[0])
+  h = mix_f32(h, Clock.sim_time[0])
+  h = mix_f32(h, Environment.storm[0])
+  h = mix_f32(h, Environment.wind_angle[0])
+  h = mix_f32(h, Environment.wind_speed[0])
+  h = hash_u32(h ^ Episode.done[0])
+  h = hash_u32(h ^ Episode.outcome[0])
+  h = mix_f32(h, Episode.score[0])
+  h = hash_u32(h ^ Match.broadside_hits[0])
+  h = hash_u32(h ^ Match.wave_slam_count[0])
+  h = hash_u32(h ^ Match.debris_spawned[0])
+  h = hash_u32(h ^ Match.debris_cursor[0])
+
+  let mut n = i32(Ships.len)
+  if n > 32 {
+    n = 32
+  }
+  h = hash_u32(h ^ u32(n))
+  for i in 0..n {
+    let s = i32(Ships.order[i]) & 31
+    h = hash_u32(h ^ u32(s))
+    h = hash_u32(h ^ Input.buttons[s])
+    h = mix_f32(h, Input.axis_x[s])
+    h = mix_f32(h, Input.axis_y[s])
+    h = hash_u32(h ^ ShipInputLatch.buttons[s])
+    h = hash_u32(h ^ u32(ShipInputLatch.sail_delta[s]))
+    h = mix_f32(h, Ships.x[s])
+    h = mix_f32(h, Ships.y[s])
+    h = mix_f32(h, Ships.z[s])
+    h = mix_f32(h, Ships.vx[s])
+    h = mix_f32(h, Ships.vy[s])
+    h = mix_f32(h, Ships.vz[s])
+    h = mix_f32(h, Ships.yaw[s])
+    h = mix_f32(h, Ships.yaw_rate[s])
+    h = mix_f32(h, Ships.heel[s])
+    h = mix_f32(h, Ships.hp[s])
+    h = mix_f32(h, Ships.port_cd[s])
+    h = mix_f32(h, Ships.stbd_cd[s])
+    h = mix_f32(h, Ships.brace_timer[s])
+    h = mix_f32(h, Ships.ram_cd[s])
+    h = hash_u32(h ^ Ships.breached_count[s])
+    for sec in 0..6 {
+      h = mix_f32(h, HullSections.hp[(s * 6 + sec) & 255])
+    }
+  }
+
+  let mut pn = i32(Projectiles.len)
+  if pn > 256 {
+    pn = 256
+  }
+  h = hash_u32(h ^ u32(pn))
+  for i in 0..pn {
+    let ps = i32(Projectiles.order[i]) & 255
+    h = hash_u32(h ^ Projectiles.owner_slot[ps])
+    h = mix_f32(h, Projectiles.x[ps])
+    h = mix_f32(h, Projectiles.y[ps])
+    h = mix_f32(h, Projectiles.z[ps])
+  }
+
+  let mut dn = i32(FloatingDebris.len)
+  if dn > 256 {
+    dn = 256
+  }
+  h = hash_u32(h ^ u32(dn))
+  for i in 0..dn {
+    let ds = i32(FloatingDebris.order[i]) & 255
+    h = mix_f32(h, FloatingDebris.x[ds])
+    h = mix_f32(h, FloatingDebris.y[ds])
+    h = mix_f32(h, FloatingDebris.z[ds])
+  }
+
+  return h
+}

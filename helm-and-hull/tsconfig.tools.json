@@ -1,0 +1,21 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": ".tsbuild/tools",
+    "rewriteRelativeImportExtensions": false,
+    "types": ["@webgpu/types", "node", "bun"]
+  },
+  "references": [
+    { "path": "." }
+  ],
+  "include": [
+    "vite.config.ts",
+    "harness/**/*.ts",
+    "tests/**/*.ts",
+    "net/test_harness.ts",
+    "net/*.test.ts",
+    "net/do-server/src/sim_layout.ts",
+    ".hull-types/**/*.d.ts"
+  ]
+}

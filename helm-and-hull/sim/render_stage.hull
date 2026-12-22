@@ -1,0 +1,213 @@
+// Ephemeral Wasm render staging pass for Helm & Hull.
+// Packs active Ships, Projectiles, Obstacles, and FloatingDebris into zero-copy SoA
+// `RenderInstances` and `@hull-lang/engine/core/render/cull.hull`'s `CullItems` table.
+// Excluded from `hull_slab_hash()`, rollback snapshots, and netcode diffs (`@ephemeral`).
+
+use "hull-engine/core/slab.hull"
+use "hull-engine/core/render/cull.hull"
+use "./schema.hull"
+use "./transitions.hull"
+
+@ephemeral hull RenderInstances[2048] {
+  px: [2048]f32
+  py: [2048]f32
+  pz: [2048]f32
+  scale: [2048]f32
+  prev_x: [2048]f32
+  prev_y: [2048]f32
+  prev_z: [2048]f32
+  kind: [2048]f32
+  yaw: [2048]f32
+  pitch: [2048]f32
+  roll: [2048]f32
+  slot: [2048]f32
+  vert_off: [2048]f32
+  flags: [2048]f32
+}
+
+fn push_staged_inst(
+  idx: i32,
+  batch_id: u32,
+  cx: f32,
+  cy: f32,
+  cz: f32,
+  cull_r: f32,
+  px: f32,
+  py: f32,
+  pz: f32,
+  sc: f32,
+  qx: f32,
+  qy: f32,
+  qz: f32,
+  kind: f32,
+  yaw: f32,
+  pitch: f32,
+  roll: f32,
+  slot: f32,
+  voff: f32,
+  flags: f32
+) {
+  let k = idx & 2047
+  RenderInstances.px[k] = px
+  RenderInstances.py[k] = py
+  RenderInstances.pz[k] = pz
+  RenderInstances.scale[k] = sc
+  RenderInstances.prev_x[k] = qx
+  RenderInstances.prev_y[k] = qy
+  RenderInstances.prev_z[k] = qz
+  RenderInstances.kind[k] = kind
+  RenderInstances.yaw[k] = yaw
+  RenderInstances.pitch[k] = pitch
+  RenderInstances.roll[k] = roll
+  RenderInstances.slot[k] = slot
+  RenderInstances.vert_off[k] = voff
+  RenderInstances.flags[k] = flags
+
+  CullItems.cx[k] = cx
+  CullItems.cy[k] = cy
+  CullItems.cz[k] = cz
+  CullItems.radius[k] = cull_r
+  CullItems.packed[k] = (u32(k) << u32(5)) | u32(16) | (batch_id & u32(7))
+}
+
+fn stage_render_instances_internal(
+  hull_voff: f32,
+  mast_voff: f32,
+  ball_voff: f32,
+  rock_voff: f32,
+  plank_voff: f32,
+  crate_voff: f32,
+  barrel_voff: f32,
+  sail_voff: f32,
+  ship_cull_r: f32
+) {
+  let mut cursor: i32 = 0
+
+  // Ships -> batch 0 (hull), batch 1 (mast), batch 7 (sail)
+  let ship_n = clamp(i32(Ships.len), 0, 32)
+  for i in 0..ship_n {
+    let s = i32(Ships.order[i]) & 31
+    let st = Ships.status[s]
+    if st == ShipStatus.Sunk {
+      continue
+    }
+    let sx = Ships.x[s]
+    let sy = Ships.y[s]
+    let sz = Ships.z[s]
+    let sail_code: u32 = match Ships.sail[s] {
+      SailState.Furled => u32(0)
+      SailState.Half => u32(1)
+      SailState.Full => u32(2)
+      SailState.Torn => u32(3)
+    }
+    let afloat_bit: u32 = if st == ShipStatus.Active {
+      u32(4)
+    } else {
+      u32(0)
+    }
+    let flags = f32(sail_code | afloat_bit)
+    let fslot = f32(s)
+
+    if cursor + 3 <= 2048 {
+      push_staged_inst(
+        cursor, u32(0), sx, sy, sz, ship_cull_r,
+        0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, fslot, hull_voff, flags
+      )
+      cursor += 1
+      push_staged_inst(
+        cursor, u32(1), sx, sy, sz, ship_cull_r,
+        0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0,
+        0.0, 0.0, 0.0, fslot, mast_voff, flags
+      )
+      cursor += 1
+      push_staged_inst(
+        cursor, u32(7), sx, sy, sz, ship_cull_r,
+        0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 2.0,
+        0.0, 0.0, 0.0, fslot, sail_voff, flags
+      )
+      cursor += 1
+    }
+  }
+
+  // Projectiles -> batch 2 (cannonball)
+  let proj_n = clamp(i32(Projectiles.len), 0, 256)
+  for i in 0..proj_n {
+    if cursor >= 2048 {
+      break
+    }
+    let ps = i32(Projectiles.order[i]) & 255
+    if Projectiles.alive[ps] == u32(0) {
+      continue
+    }
+    let px = Projectiles.x[ps]
+    let py = Projectiles.y[ps]
+    let pz = Projectiles.z[ps]
+    push_staged_inst(
+      cursor, u32(2), px, py, pz, 2.5,
+      px, py, pz, 1.35,
+      Projectiles.prev_x[ps], Projectiles.prev_y[ps], Projectiles.prev_z[ps], 3.0,
+      0.0, 0.0, 0.0, f32(ps), ball_voff, f32(Projectiles.team[ps])
+    )
+    cursor += 1
+  }
+
+  // Obstacles -> batch 3 (sea-stack rocks)
+  let rock_n = clamp(i32(Obstacles.len), 0, 16)
+  for i in 0..rock_n {
+    if cursor >= 2048 {
+      break
+    }
+    let rx = Obstacles.x[i]
+    let ry = Obstacles.y[i]
+    let rz = Obstacles.z[i]
+    let rad = Obstacles.radius[i]
+    let h = Obstacles.height[i]
+    let cull_r = max(rad, h) * 1.4
+    push_staged_inst(
+      cursor, u32(3), rx, ry + h * 0.5, rz, cull_r,
+      rx, ry - 0.5, rz, 1.0,
+      rad, h / 6.0, rad, 4.0,
+      f32(i) * 1.17, 0.0, 0.0, f32(i), rock_voff, f32(Obstacles.kind[i])
+    )
+    cursor += 1
+  }
+
+  // FloatingDebris -> batch 4 (plank), 5 (crate), 6 (barrel)
+  let deb_n = clamp(i32(FloatingDebris.len), 0, 256)
+  for i in 0..deb_n {
+    if cursor >= 2048 {
+      break
+    }
+    let ds = i32(FloatingDebris.order[i]) & 255
+    if FloatingDebris.alive[ds] == u32(0) {
+      continue
+    }
+    let dx = FloatingDebris.x[ds]
+    let dy = FloatingDebris.y[ds]
+    let dz = FloatingDebris.z[ds]
+    let sc = FloatingDebris.scale[ds]
+    let dk: u32 = match FloatingDebris.kind[ds] {
+      DebrisKind.Plank => u32(0)
+      DebrisKind.Crate => u32(1)
+      DebrisKind.Barrel => u32(2)
+    }
+    let mut voff = barrel_voff
+    if dk == u32(0) {
+      voff = plank_voff
+    } else if dk == u32(1) {
+      voff = crate_voff
+    }
+    push_staged_inst(
+      cursor, u32(4) + dk, dx, dy, dz, max(sc * 2.5, 2.0),
+      dx, dy, dz, sc,
+      0.0, 0.0, 0.0, 5.0,
+      FloatingDebris.yaw[ds], FloatingDebris.pitch[ds], FloatingDebris.roll[ds],
+      f32(ds), voff, f32(dk)
+    )
+    cursor += 1
+  }
+
+  RenderInstances.len = u32(cursor)
+  CullItems.len = u32(cursor)
+}

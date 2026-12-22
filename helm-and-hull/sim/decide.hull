@@ -1,0 +1,160 @@
+// Player/AI input ingestion with hitstop-safe edge latching and command dispatch.
+
+use "hull-engine/core/slab.hull"
+use "hull-engine/core/physics.hull"
+use "../content/defs.hull"
+use "./schema.hull"
+use "./transitions.hull"
+use "./projectiles.hull"
+
+// Ingests canonical inputs into domain-neutral core Input[slot] and latches edge-triggered
+// buttons (FIRE_PORT=1 | FIRE_STBD=2 | RAM=8) + sail notches so 1-tick taps during hitstop
+// freeze_ticks > 0 are never dropped.
+fn set_input_internal(
+  slot: i32,
+  rudder: f32,
+  sail_cmd: i32,
+  aim_yaw: f32,
+  buttons: u32
+) {
+  if slot < 0 or slot >= 32 {
+    return
+  }
+  let s = slot & 31
+  let clamped_sail = clamp(sail_cmd, -1, 1)
+  Input.axis_x[s] = clamp(rudder, -1.0, 1.0)
+  Input.axis_y[s] = f32(clamped_sail)
+  Input.aim_yaw[s] = aim_yaw
+  Input.buttons[s] = buttons
+
+  let edge_mask: u32 = u32(1) | u32(2) | u32(8)
+  let edge_bits = buttons & edge_mask
+  if edge_bits != u32(0) {
+    ShipInputLatch.buttons[s] = ShipInputLatch.buttons[s] | edge_bits
+    if (edge_bits & (u32(1) | u32(2))) != u32(0) {
+      ShipInputLatch.aim_yaw[s] = aim_yaw
+      ShipInputLatch.has_aim[s] = u32(1)
+    }
+  }
+  if clamped_sail != 0 {
+    ShipInputLatch.sail_delta[s] = clamp(ShipInputLatch.sail_delta[s] + clamped_sail, -2, 2)
+  }
+}
+
+fn stage_decide(dt: f32) {
+  let mut n = i32(Ships.len)
+  if n > 32 {
+    n = 32
+  }
+  for i in 0..n {
+    let slot = i32(Ships.order[i]) & 31
+    if not is_ship_active(Ships.status[slot]) {
+      ShipInputLatch.buttons[slot] = u32(0)
+      ShipInputLatch.sail_delta[slot] = 0
+      ShipInputLatch.has_aim[slot] = u32(0)
+      continue
+    }
+
+    if Ships.port_cd[slot] > 0.0 {
+      Ships.port_cd[slot] = max(0.0, Ships.port_cd[slot] - dt)
+    }
+    if Ships.stbd_cd[slot] > 0.0 {
+      Ships.stbd_cd[slot] = max(0.0, Ships.stbd_cd[slot] - dt)
+    }
+    if Ships.brace_timer[slot] > 0.0 {
+      Ships.brace_timer[slot] = max(0.0, Ships.brace_timer[slot] - dt)
+    }
+    if Ships.ram_cd[slot] > 0.0 {
+      Ships.ram_cd[slot] = max(0.0, Ships.ram_cd[slot] - dt)
+    }
+
+    // Always resolve fresh live nearest enemy target (never keep stale dead target handles)
+    Ships.target_h[slot] = pick_nearest_enemy_handle(slot)
+
+    // Consume latched sail command delta first, falling back to axis_y threshold
+    let mut sail_cmd: i32 = 0
+    if ShipInputLatch.sail_delta[slot] > 0 {
+      sail_cmd = 1
+      ShipInputLatch.sail_delta[slot] -= 1
+    } else if ShipInputLatch.sail_delta[slot] < 0 {
+      sail_cmd = -1
+      ShipInputLatch.sail_delta[slot] += 1
+    } else if Input.axis_y[slot] > 0.5 {
+      sail_cmd = 1
+    } else if Input.axis_y[slot] < -0.5 {
+      sail_cmd = -1
+    }
+
+    let mast_breached = match HullSections.state[(slot * 6 + 5) & 255] {
+      SectionState.Breached => true
+      SectionState.Intact | SectionState.Cracked => false
+    }
+    set_sail_state(slot, next_sail_state(Ships.sail[slot], sail_cmd, mast_breached))
+
+    // Merge live buttons with hitstop-latched edge bits: FIRE_PORT=1 | FIRE_STBD=2 | BRACE=4 | RAM=8
+    let live_btns = Input.buttons[slot]
+    let btns = live_btns | ShipInputLatch.buttons[slot]
+    let fire_port = (btns & u32(1)) != u32(0)
+    let fire_stbd = (btns & u32(2)) != u32(0)
+    let want_brace = (btns & u32(4)) != u32(0)
+    let want_ram = (btns & u32(8)) != u32(0)
+    let fire_aim = if ShipInputLatch.has_aim[slot] != u32(0) and (live_btns & u32(3)) == u32(0) {
+      ShipInputLatch.aim_yaw[slot]
+    } else {
+      Input.aim_yaw[slot]
+    }
+
+    // Clear consumed edge latch for this unfrozen tick
+    ShipInputLatch.buttons[slot] = u32(0)
+    ShipInputLatch.has_aim[slot] = u32(0)
+
+    if want_brace and Ships.brace_timer[slot] <= 0.0 {
+      Ships.brace_timer[slot] = 0.6
+    }
+
+    if want_ram and Ships.ram_cd[slot] <= 0.0 {
+      let fx = sin(Ships.yaw[slot])
+      let fz = cos(Ships.yaw[slot])
+      Ships.vx[slot] += fx * 7.5
+      Ships.vz[slot] += fz * 7.5
+      Ships.ram_cd[slot] = 3.5
+      push_vfx(
+        u32(2),
+        Ships.x[slot],
+        Ships.y[slot] + 0.4,
+        Ships.z[slot],
+        -fx * 4.0,
+        2.0,
+        -fz * 4.0,
+        1.4,
+        u32(4294967295)
+      )
+    }
+
+    let def_id = i32(Ships.def_id[slot]) & 3
+    let c_id = ShipDefs.cannon_def_id[def_id] & 3
+    let reload_t = CannonDefs.reload_sec[c_id]
+
+    let next_port = next_cannon_state(Ships.port_cannon[slot], fire_port, Ships.port_cd[slot])
+    match next_port {
+      CannonState.Firing => {
+        fire_broadside(slot, -1.0, fire_aim)
+        sync_cannon_battery(slot, 0, CannonState.Reloading, reload_t)
+      }
+      CannonState.Ready | CannonState.Reloading => {
+        sync_cannon_battery(slot, 0, next_port, Ships.port_cd[slot])
+      }
+    }
+
+    let next_stbd = next_cannon_state(Ships.stbd_cannon[slot], fire_stbd, Ships.stbd_cd[slot])
+    match next_stbd {
+      CannonState.Firing => {
+        fire_broadside(slot, 1.0, fire_aim)
+        sync_cannon_battery(slot, 1, CannonState.Reloading, reload_t)
+      }
+      CannonState.Ready | CannonState.Reloading => {
+        sync_cannon_battery(slot, 1, next_stbd, Ships.stbd_cd[slot])
+      }
+    }
+  }
+}

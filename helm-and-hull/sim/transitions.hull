@@ -1,0 +1,304 @@
+// Pure exhaustive state transitions and deterministic ring/target helpers.
+
+use "hull-engine/core/slab.hull"
+use "hull-engine/core/physics.hull"
+use "./schema.hull"
+
+fn next_sail_state(cur: SailState, cmd: i32, mast_breached: bool) -> SailState {
+  if mast_breached {
+    return SailState.Torn
+  }
+  return match cur {
+    SailState.Torn => SailState.Torn
+    SailState.Furled => if cmd > 0 {
+      SailState.Half
+    } else {
+      SailState.Furled
+    }
+    SailState.Half => if cmd > 0 {
+      SailState.Full
+    } else if cmd < 0 {
+      SailState.Furled
+    } else {
+      SailState.Half
+    }
+    SailState.Full => if cmd < 0 {
+      SailState.Half
+    } else {
+      SailState.Full
+    }
+  }
+}
+
+fn sail_thrust_factor(s: SailState) -> f32 {
+  return match s {
+    SailState.Furled => 0.14
+    SailState.Half => 0.68
+    SailState.Full => 1.0
+    SailState.Torn => 0.36
+  }
+}
+
+fn next_section_state(hp: f32, max_hp: f32) -> SectionState {
+  if hp <= 0.0 {
+    return SectionState.Breached
+  }
+  if hp <= max_hp * 0.55 {
+    return SectionState.Cracked
+  }
+  return SectionState.Intact
+}
+
+fn next_cannon_state(cur: CannonState, fire_pressed: bool, cd: f32) -> CannonState {
+  return match cur {
+    CannonState.Ready => if fire_pressed {
+      CannonState.Firing
+    } else {
+      CannonState.Ready
+    }
+    CannonState.Firing => CannonState.Reloading
+    CannonState.Reloading => if cd <= 0.0 {
+      CannonState.Ready
+    } else {
+      CannonState.Reloading
+    }
+  }
+}
+
+fn next_match_phase(
+  cur: MatchPhase,
+  t0_alive: i32,
+  t1_alive: i32,
+  tick: u32,
+  max_ticks: u32
+) -> MatchPhase {
+  let mut fighting_next: MatchPhase = MatchPhase.Fighting
+  if t0_alive <= 0 and t1_alive <= 0 {
+    fighting_next = MatchPhase.Draw
+  } else if t1_alive <= 0 {
+    fighting_next = MatchPhase.Victory
+  } else if t0_alive <= 0 {
+    fighting_next = MatchPhase.Defeat
+  } else if tick >= max_ticks {
+    fighting_next = MatchPhase.Draw
+  }
+  return match cur {
+    MatchPhase.Ready => MatchPhase.Fighting
+    MatchPhase.Victory => MatchPhase.Victory
+    MatchPhase.Defeat => MatchPhase.Defeat
+    MatchPhase.Draw => MatchPhase.Draw
+    MatchPhase.Fighting => fighting_next
+  }
+}
+
+fn match_outcome_code(st: MatchPhase) -> u32 {
+  return match st {
+    MatchPhase.Ready => u32(0)
+    MatchPhase.Fighting => u32(0)
+    MatchPhase.Victory => u32(1)
+    MatchPhase.Defeat => u32(2)
+    MatchPhase.Draw => u32(3)
+  }
+}
+
+fn is_ship_active(st: ShipStatus) -> bool {
+  return match st {
+    ShipStatus.Active => true
+    ShipStatus.Sinking | ShipStatus.Sunk => false
+  }
+}
+
+fn ship_status_norm(st: ShipStatus) -> f32 {
+  return match st {
+    ShipStatus.Active => 1.0
+    ShipStatus.Sinking => 0.0
+    ShipStatus.Sunk => -1.0
+  }
+}
+
+fn section_state_norm(st: SectionState) -> f32 {
+  return match st {
+    SectionState.Intact => 1.0
+    SectionState.Cracked => 0.0
+    SectionState.Breached => -1.0
+  }
+}
+
+fn debris_kind_from_u32(k: u32) -> DebrisKind {
+  let rem = k - (k / u32(3)) * u32(3)
+  if rem == u32(0) {
+    return DebrisKind.Plank
+  }
+  if rem == u32(1) {
+    return DebrisKind.Crate
+  }
+  return DebrisKind.Barrel
+}
+
+fn set_ship_status(raw_slot: i32, next_st: ShipStatus) {
+  if raw_slot < 0 or raw_slot >= 32 {
+    return
+  }
+  let slot = raw_slot & 31
+  Ships.status[slot] = next_st
+  if not is_ship_active(next_st) {
+    let cidx = Ships.collider_idx[slot]
+    if cidx >= 0 and cidx < 2048 {
+      Colliders.layer[cidx] = u32(0)
+      Colliders.mask[cidx] = u32(0)
+      Colliders.prop_flags[cidx] = u32(0)
+    }
+  }
+}
+
+fn set_sail_state(raw_slot: i32, next_s: SailState) {
+  if raw_slot < 0 or raw_slot >= 32 {
+    return
+  }
+  let slot = raw_slot & 31
+  Ships.sail[slot] = next_s
+  Sails.state[slot] = next_s
+  Sails.trim[slot] = sail_thrust_factor(next_s)
+}
+
+fn sync_cannon_battery(raw_slot: i32, side: i32, st: CannonState, cd: f32) {
+  if raw_slot < 0 or raw_slot >= 32 {
+    return
+  }
+  let slot = raw_slot & 31
+  let bidx = (slot * 2 + (side & 1)) & 63
+  Cannons.state[bidx] = st
+  Cannons.cooldown[bidx] = cd
+  if (side & 1) == 0 {
+    Ships.port_cannon[slot] = st
+    Ships.port_cd[slot] = cd
+  } else {
+    Ships.stbd_cannon[slot] = st
+    Ships.stbd_cd[slot] = cd
+  }
+}
+
+fn reset_debris_ring() {
+  for i in 0..256 {
+    FloatingDebris.order[i] = u32(0)
+    FloatingDebris.self_handle[i] = u32(0)
+    FloatingDebris.alive[i] = u32(0)
+    FloatingDebris.x[i] = 0.0
+    FloatingDebris.y[i] = 0.0
+    FloatingDebris.z[i] = 0.0
+    FloatingDebris.vx[i] = 0.0
+    FloatingDebris.vy[i] = 0.0
+    FloatingDebris.vz[i] = 0.0
+    FloatingDebris.yaw[i] = 0.0
+    FloatingDebris.pitch[i] = 0.0
+    FloatingDebris.roll[i] = 0.0
+    FloatingDebris.spin[i] = 0.0
+    FloatingDebris.scale[i] = 0.0
+    FloatingDebris.kind[i] = DebrisKind.Plank
+    FloatingDebris.life[i] = 0.0
+  }
+  FloatingDebris.len = u32(0)
+  Match.debris_cursor[0] = u32(0)
+}
+
+fn remove_debris_at(order_idx: i32) {
+  let len = i32(FloatingDebris.len)
+  if order_idx < 0 or order_idx >= len or len > 256 {
+    return
+  }
+  let ds = i32(FloatingDebris.order[order_idx]) & 255
+  FloatingDebris.alive[ds] = u32(0)
+  FloatingDebris.life[ds] = 0.0
+  let last = len - 1
+  if order_idx != last {
+    FloatingDebris.order[order_idx] = FloatingDebris.order[last]
+  }
+  FloatingDebris.order[last] = u32(0)
+  FloatingDebris.len = u32(last)
+}
+
+fn spawn_debris_internal(
+  x: f32,
+  y: f32,
+  z: f32,
+  vx: f32,
+  vy: f32,
+  vz: f32,
+  scale: f32,
+  kind: u32
+) {
+  let cur = Match.debris_cursor[0]
+  let ds = i32(cur & u32(255))
+  Match.debris_cursor[0] = wrapping_add(cur, u32(1))
+
+  if FloatingDebris.alive[ds] == u32(0) {
+    let len = i32(FloatingDebris.len)
+    if len < 256 {
+      FloatingDebris.order[len] = u32(ds)
+      FloatingDebris.len = u32(len + 1)
+    }
+  }
+
+  FloatingDebris.self_handle[ds] = u32(ds + 1)
+  FloatingDebris.alive[ds] = u32(1)
+  FloatingDebris.x[ds] = x
+  FloatingDebris.y[ds] = y
+  FloatingDebris.z[ds] = z
+  FloatingDebris.vx[ds] = vx
+  FloatingDebris.vy[ds] = vy
+  FloatingDebris.vz[ds] = vz
+  FloatingDebris.yaw[ds] = core_rand_f32() * 6.2831853
+  FloatingDebris.pitch[ds] = (core_rand_f32() - 0.5) * 0.6
+  FloatingDebris.roll[ds] = (core_rand_f32() - 0.5) * 0.6
+  FloatingDebris.spin[ds] = (core_rand_f32() - 0.5) * 2.2
+  FloatingDebris.scale[ds] = scale
+  FloatingDebris.kind[ds] = debris_kind_from_u32(kind)
+  FloatingDebris.life[ds] = 18.0 + core_rand_f32() * 8.0
+  Match.debris_spawned[0] += u32(1)
+}
+
+// Symmetric nearest-enemy lookup: ties break on smaller relative bearing, never index order.
+fn pick_nearest_enemy_slot(raw_slot: i32) -> i32 {
+  if raw_slot < 0 or raw_slot >= 32 {
+    return -1
+  }
+  let slot = raw_slot & 31
+  let my_team = Ships.team[slot]
+  let mx = Ships.x[slot]
+  let mz = Ships.z[slot]
+  let my_yaw = Ships.yaw[slot]
+  let mut best_d2: f32 = 1000000000.0
+  let mut best_brg: f32 = 4.0
+  let mut best_slot: i32 = -1
+  let mut n = i32(Ships.len)
+  if n > 32 {
+    n = 32
+  }
+  for i in 0..n {
+    let s = i32(Ships.order[i]) & 31
+    if s == slot or Ships.team[s] == my_team {
+      continue
+    }
+    if not is_ship_active(Ships.status[s]) {
+      continue
+    }
+    let dx = Ships.x[s] - mx
+    let dz = Ships.z[s] - mz
+    let d2 = dx * dx + dz * dz
+    let rel_brg = abs(wrap_angle(atan2(dx, dz) - my_yaw))
+    if d2 < best_d2 - 0.01 or (abs(d2 - best_d2) <= 0.01 and rel_brg < best_brg) {
+      best_d2 = d2
+      best_brg = rel_brg
+      best_slot = s
+    }
+  }
+  return clamp(best_slot, -1, 31)
+}
+
+fn pick_nearest_enemy_handle(raw_slot: i32) -> Handle(Ships) {
+  let es = pick_nearest_enemy_slot(raw_slot)
+  if es < 0 or es >= 32 {
+    return u32(0)
+  }
+  return Ships.self_h[es & 31]
+}

@@ -1,0 +1,324 @@
+// Match spawning, X-mirror symmetric fleet placement, HMR def refresh, and pose/collider sync.
+
+use "hull-engine/core/slab.hull"
+use "hull-engine/core/physics.hull"
+use "hull-engine/parts/nn/rl_slab.hull"
+use "hull-engine/parts/water/surface.hull"
+use "hull-engine/parts/water/buoyancy.hull"
+use "../content/defs.hull"
+use "./schema.hull"
+use "./transitions.hull"
+use "./projectiles.hull"
+
+fn reset_buoyancy_scratch() {
+  BuoyancyOut.len = u32(0)
+  BuoyancyOut.heave[0] = 0.0
+  BuoyancyOut.pitch[0] = 0.0
+  BuoyancyOut.roll[0] = 0.0
+  BuoyancyOut.slam_impulse[0] = 0.0
+  FloatBodyOut.len = u32(0)
+  FloatBodyOut.x[0] = 0.0
+  FloatBodyOut.y[0] = 0.0
+  FloatBodyOut.z[0] = 0.0
+  FloatBodyOut.vx[0] = 0.0
+  FloatBodyOut.vy[0] = 0.0
+  FloatBodyOut.vz[0] = 0.0
+  FloatBodyOut.pitch[0] = 0.0
+  FloatBodyOut.roll[0] = 0.0
+}
+
+fn sync_poses_and_colliders() {
+  let rcount = clamp(i32(Obstacles.len), 0, 16)
+  for r in 0..rcount {
+    let cidx = Obstacles.collider_idx[r]
+    if cidx >= 0 and cidx < 2048 {
+      Colliders.pos_x[cidx] = Obstacles.x[r]
+      Colliders.pos_y[cidx] = Obstacles.y[r]
+      Colliders.pos_z[cidx] = Obstacles.z[r]
+    }
+  }
+  let n = clamp(i32(Ships.len), 0, 32)
+  for i in 0..n {
+    let slot = i32(Ships.order[i]) & 31
+    let tidx = Ships.transform_idx[slot]
+    if tidx >= 0 and tidx < 2048 {
+      Transforms.pos_x[tidx] = Ships.x[slot]
+      Transforms.pos_y[tidx] = Ships.y[slot]
+      Transforms.pos_z[tidx] = Ships.z[slot]
+      Transforms.yaw[tidx] = Ships.yaw[slot]
+      Transforms.pitch[tidx] = Ships.pitch[slot]
+      Transforms.roll[tidx] = Ships.roll[slot]
+    }
+    let cidx = Ships.collider_idx[slot]
+    if cidx >= 0 and cidx < 2048 {
+      Colliders.pos_x[cidx] = Ships.x[slot]
+      Colliders.pos_y[cidx] = Ships.y[slot] + 1.5
+      Colliders.pos_z[cidx] = Ships.z[slot]
+      Colliders.yaw[cidx] = Ships.yaw[slot]
+      if not is_ship_active(Ships.status[slot]) {
+        Colliders.layer[cidx] = u32(0)
+        Colliders.mask[cidx] = u32(0)
+        Colliders.prop_flags[cidx] = u32(0)
+      }
+    }
+  }
+}
+
+fn clear_game_tables() {
+  reset_projectiles()
+  reset_debris_ring()
+  reset_buoyancy_scratch()
+  for i in 0..32 {
+    ShipInputLatch.buttons[i] = u32(0)
+    ShipInputLatch.sail_delta[i] = 0
+    ShipInputLatch.aim_yaw[i] = 0.0
+    ShipInputLatch.has_aim[i] = u32(0)
+    Sails.state[i] = SailState.Furled
+    Sails.trim[i] = 0.0
+    Sails.wind_eff[i] = 0.0
+    Sails.billow[i] = 0.0
+    Ships.target_h[i] = u32(0)
+    Ships.team[i] = u32(0)
+    Ships.def_id[i] = u32(0)
+    Ships.status[i] = ShipStatus.Sunk
+    Ships.sail[i] = SailState.Furled
+    Ships.port_cannon[i] = CannonState.Ready
+    Ships.stbd_cannon[i] = CannonState.Ready
+    Ships.x[i] = 0.0
+    Ships.y[i] = 0.0
+    Ships.z[i] = 0.0
+    Ships.vx[i] = 0.0
+    Ships.vy[i] = 0.0
+    Ships.vz[i] = 0.0
+    Ships.yaw[i] = 0.0
+    Ships.yaw_rate[i] = 0.0
+    Ships.pitch[i] = 0.0
+    Ships.roll[i] = 0.0
+    Ships.heel[i] = 0.0
+    Ships.heel_vel[i] = 0.0
+    Ships.hp[i] = 0.0
+    Ships.max_hp[i] = 0.0
+    Ships.port_cd[i] = 0.0
+    Ships.stbd_cd[i] = 0.0
+    Ships.brace_timer[i] = 0.0
+    Ships.ram_cd[i] = 0.0
+    Ships.breached_count[i] = u32(0)
+    Ships.sink_depth[i] = 0.0
+    Ships.max_heel_rad[i] = 0.0
+    Ships.transform_idx[i] = -1
+    Ships.collider_idx[i] = -1
+  }
+  ShipInputLatch.len = u32(0)
+  Sails.len = u32(0)
+  for i in 0..64 {
+    Cannons.state[i] = CannonState.Ready
+    Cannons.cooldown[i] = 0.0
+    Cannons.reload_sec[i] = 0.0
+    Cannons.shots_fired[i] = u32(0)
+  }
+  Cannons.len = u32(0)
+  for i in 0..256 {
+    HullSections.state[i] = SectionState.Intact
+    HullSections.hp[i] = 0.0
+    HullSections.max_hp[i] = 0.0
+    HullSections.ship_slot[i] = u32(0)
+    HullSections.kind[i] = u32(0)
+  }
+  HullSections.len = u32(0)
+  for i in 0..16 {
+    Obstacles.x[i] = 0.0
+    Obstacles.y[i] = 0.0
+    Obstacles.z[i] = 0.0
+    Obstacles.radius[i] = 0.0
+    Obstacles.height[i] = 0.0
+    Obstacles.kind[i] = u32(0)
+    Obstacles.collider_idx[i] = -1
+  }
+  Obstacles.len = u32(0)
+}
+
+fn spawn_match_internal(seed: u32, ship_count: i32) {
+  let sc = clamp(ship_count, 2, 32)
+  core_reset_slab(seed, 0.016666668)
+  rl_reset_slab()
+  let wave_t0 = core_rand_f32() * 60.0
+  Clock.sim_time[0] = wave_t0
+  populate_defs()
+  clear_game_tables()
+
+  // Resize Ships handle pool cleanly without churning generations on same-count reset
+  while i32(Ships.len) > sc {
+    let ss = i32(Ships.order[(i32(Ships.len) - 1) & 31]) & 31
+    delete(Ships, Ships.self_h[ss])
+    Ships.self_h[ss] = u32(0)
+  }
+  while i32(Ships.len) < sc {
+    let h = insert(Ships)
+    if h == u32(0) {
+      break
+    }
+    Ships.self_h[h] = h
+  }
+
+  let mut preset: i32 = 0
+  let mut mode: MatchMode = MatchMode.Duel
+  if sc > 4 {
+    preset = 1
+    mode = MatchMode.Fleet
+  }
+  Environment.len = u32(1)
+  Environment.storm[0] = StormDefs.storm_level[preset]
+  Environment.wind_speed[0] = StormDefs.wind_speed[preset]
+  Environment.wind_angle[0] = StormDefs.wind_angle[preset]
+
+  Match.len = u32(1)
+  Match.state[0] = MatchPhase.Fighting
+  Match.mode[0] = mode
+  Match.ship_count[0] = sc
+  Match.arena_radius[0] = StormDefs.arena_radius[preset]
+  Match.max_ticks[0] = StormDefs.max_ticks[preset]
+  Match.wave_slam_count[0] = u32(0)
+  Match.broadside_hits[0] = u32(0)
+  Match.total_shots[0] = u32(0)
+  Match.debris_spawned[0] = u32(0)
+  Match.debris_cursor[0] = u32(0)
+
+  // Spawn 180-degree symmetric sea-stack obstacles + SOLID layer-2 colliders
+  let rcount = clamp(i32(RockDefs.len), 0, 16)
+  Obstacles.len = u32(rcount)
+  for i in 0..rcount {
+    let rx = RockDefs.x[i]
+    let rz = RockDefs.z[i]
+    let rrad = RockDefs.radius[i]
+    let rh = RockDefs.height[i]
+    let cidx = i32(Colliders.len) & 2047
+    Colliders.len = u32(cidx + 1)
+    Colliders.pos_x[cidx] = rx
+    Colliders.pos_y[cidx] = 0.0
+    Colliders.pos_z[cidx] = rz
+    Colliders.half_x[cidx] = rrad
+    Colliders.half_y[cidx] = rh
+    Colliders.half_z[cidx] = rrad
+    Colliders.yaw[cidx] = 0.0
+    Colliders.radius[cidx] = rrad
+    Colliders.layer[cidx] = u32(2)
+    Colliders.mask[cidx] = u32(7)
+    Colliders.prop_flags[cidx] = u32(1)
+    Colliders.owner_idx[cidx] = i
+    Obstacles.x[i] = rx
+    Obstacles.y[i] = 0.0
+    Obstacles.z[i] = rz
+    Obstacles.radius[i] = rrad
+    Obstacles.height[i] = rh
+    Obstacles.kind[i] = RockDefs.kind[i]
+    Obstacles.collider_idx[i] = cidx
+  }
+
+  // Spawn strictly X-mirror symmetric West (team 0) vs East (team 1) fleets
+  Input.len = u32(sc)
+  ShipInputLatch.len = u32(sc)
+  Sails.len = u32(sc)
+  Cannons.len = u32(sc * 2)
+  HullSections.len = u32(sc * 6)
+  let half = sc / 2
+
+  for i in 0..sc {
+    let slot = i32(Ships.order[i]) & 31
+    let team: u32 = if i < half { u32(0) } else { u32(1) }
+    let local_idx = if i < half { i } else { i - half }
+    let raw_def: i32 = if sc <= 2 { 0 } else { local_idx - (local_idx / 3) * 3 }
+    let def_id = raw_def & 3
+    let c_id = ShipDefs.cannon_def_id[def_id] & 3
+
+    let mut bx: f32 = -30.0
+    let mut bz: f32 = 0.0
+    if sc > 2 {
+      let col_line = local_idx / 8
+      let raw_row = local_idx - col_line * 8
+      let mut row = raw_row
+      if col_line == 0 and raw_row == 0 {
+        row = 3
+      } else if col_line == 0 and raw_row == 3 {
+        row = 0
+      }
+      bx = -54.0 - f32(col_line) * 20.0
+      let z_stagger: f32 = if col_line > 0 { 9.5 } else { 0.0 }
+      bz = (f32(row) - 3.5) * 17.5 + z_stagger
+    }
+
+    let sx = if team == u32(0) { bx } else { -bx }
+    let sz = bz
+    let syaw: f32 = if team == u32(0) { 1.5707963 } else { -1.5707963 }
+    let sy = wave_height(sx, sz, wave_t0, Environment.storm[0])
+    let max_hp = ShipDefs.max_hp[def_id]
+    let sec_hp = ShipDefs.section_hp[def_id]
+
+    let tidx = i32(Transforms.len) & 2047
+    Transforms.len = u32(tidx + 1)
+    Transforms.scale[tidx] = 1.0
+    Transforms.flags[tidx] = u32(1)
+
+    let cidx = i32(Colliders.len) & 2047
+    Colliders.len = u32(cidx + 1)
+    Colliders.half_x[cidx] = ShipDefs.half_beam[def_id]
+    Colliders.half_y[cidx] = 4.2
+    Colliders.half_z[cidx] = ShipDefs.half_len[def_id]
+    Colliders.radius[cidx] = ShipDefs.radius[def_id]
+    Colliders.layer[cidx] = u32(1)
+    Colliders.mask[cidx] = u32(7)
+    Colliders.prop_flags[cidx] = u32(1) | u32(2) | u32(4) | u32(8)
+    Colliders.owner_idx[cidx] = slot
+
+    Ships.team[slot] = team
+    Ships.def_id[slot] = u32(def_id)
+    Ships.status[slot] = ShipStatus.Active
+    Ships.x[slot] = sx
+    Ships.y[slot] = sy
+    Ships.z[slot] = sz
+    Ships.vx[slot] = sin(syaw) * 4.0
+    Ships.vz[slot] = cos(syaw) * 4.0
+    Ships.yaw[slot] = syaw
+    Ships.hp[slot] = max_hp
+    Ships.max_hp[slot] = max_hp
+    Ships.transform_idx[slot] = tidx
+    Ships.collider_idx[slot] = cidx
+
+    set_sail_state(slot, SailState.Half)
+    Sails.wind_eff[slot] = 0.94
+    Sails.billow[slot] = 0.76
+    let reload_t = CannonDefs.reload_sec[c_id]
+    Cannons.reload_sec[(slot * 2) & 63] = reload_t
+    Cannons.reload_sec[(slot * 2 + 1) & 63] = reload_t
+    sync_cannon_battery(slot, 0, CannonState.Ready, 0.0)
+    sync_cannon_battery(slot, 1, CannonState.Ready, 0.0)
+
+    for s in 0..6 {
+      let sidx = (slot * 6 + s) & 255
+      HullSections.state[sidx] = SectionState.Intact
+      HullSections.hp[sidx] = sec_hp
+      HullSections.max_hp[sidx] = sec_hp
+      HullSections.ship_slot[sidx] = u32(slot)
+      HullSections.kind[sidx] = u32(s)
+    }
+  }
+
+  for i in 0..sc {
+    let slot = i32(Ships.order[i]) & 31
+    Ships.target_h[slot] = pick_nearest_enemy_handle(slot)
+  }
+  sync_poses_and_colliders()
+  core_snapshot_transforms()
+}
+
+fn refresh_defs_internal() {
+  populate_defs()
+  let mut preset: i32 = 0
+  if Match.ship_count[0] > 4 {
+    preset = 1
+  }
+  Environment.storm[0] = StormDefs.storm_level[preset]
+  Environment.wind_speed[0] = StormDefs.wind_speed[preset]
+  Environment.wind_angle[0] = StormDefs.wind_angle[preset]
+  Match.arena_radius[0] = StormDefs.arena_radius[preset]
+  Match.max_ticks[0] = StormDefs.max_ticks[preset]
+}

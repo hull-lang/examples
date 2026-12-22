@@ -1,0 +1,191 @@
+// Helm & Hull authoritative SoA simulation schema and enums.
+// Zero boolean state soup; every discrete state is an explicit enum.
+
+use "hull-engine/core/slab.hull"
+use "../content/defs.hull"
+
+enum MatchPhase {
+  Ready
+  Fighting
+  Victory
+  Defeat
+  Draw
+}
+
+enum MatchMode {
+  Duel
+  Fleet
+}
+
+enum SectionState {
+  Intact
+  Cracked
+  Breached
+}
+
+enum SailState {
+  Furled
+  Half
+  Full
+  Torn
+}
+
+enum CannonState {
+  Ready
+  Firing
+  Reloading
+}
+
+enum ShipStatus {
+  Active
+  Sinking
+  Sunk
+}
+
+enum ProjKind {
+  RoundShot
+  ChainShot
+  GrapeShot
+}
+
+enum DebrisKind {
+  Plank
+  Crate
+  Barrel
+}
+
+// Storm weather parameters decoupled from domain-neutral core/slab Clock.
+hull Environment[1] {
+  storm: f32
+  wind_angle: f32
+  wind_speed: f32
+}
+
+hull Match[1] {
+  state: MatchPhase
+  mode: MatchMode
+  ship_count: i32
+  arena_radius: f32
+  max_ticks: u32
+  wave_slam_count: u32
+  broadside_hits: u32
+  total_shots: u32
+  debris_spawned: u32
+  debris_cursor: u32
+}
+
+hull Ships[32] {
+  self_h: [32]Handle(Ships)
+  target_h: [32]Handle(Ships)
+  team: [32]u32
+  def_id: [32]u32
+  status: [32]ShipStatus
+  sail: [32]SailState
+  port_cannon: [32]CannonState
+  stbd_cannon: [32]CannonState
+  x: [32]f32
+  y: [32]f32
+  z: [32]f32
+  vx: [32]f32
+  vy: [32]f32
+  vz: [32]f32
+  yaw: [32]f32
+  yaw_rate: [32]f32
+  pitch: [32]f32
+  roll: [32]f32
+  heel: [32]f32
+  heel_vel: [32]f32
+  hp: [32]f32
+  max_hp: [32]f32
+  port_cd: [32]f32
+  stbd_cd: [32]f32
+  brace_timer: [32]f32
+  ram_cd: [32]f32
+  breached_count: [32]u32
+  sink_depth: [32]f32
+  max_heel_rad: [32]f32
+  transform_idx: [32]i32
+  collider_idx: [32]i32
+}
+
+// 6 destructible sections per ship: 0=Bow, 1=PortFore, 2=PortAft, 3=StbdFore, 4=StbdAft, 5=Mast.
+hull HullSections[256] {
+  state: [256]SectionState
+  hp: [256]f32
+  max_hp: [256]f32
+  ship_slot: [256]u32
+  kind: [256]u32
+}
+
+// Per-ship sail aerodynamics telemetry mirrored with Ships.sail.
+hull Sails[32] {
+  state: [32]SailState
+  trim: [32]f32
+  wind_eff: [32]f32
+  billow: [32]f32
+}
+
+// Two cannon batteries per ship: slot*2 + 0 = port, slot*2 + 1 = starboard.
+hull Cannons[64] {
+  state: [64]CannonState
+  cooldown: [64]f32
+  reload_sec: [64]f32
+  shots_fired: [64]u32
+}
+
+hull Projectiles[256] {
+  self_handle: [256]u32
+  alive: [256]u32
+  kind: [256]ProjKind
+  owner: [256]Handle(Ships)
+  owner_slot: [256]u32
+  shooter_collider: [256]i32
+  team: [256]u32
+  x: [256]f32
+  y: [256]f32
+  z: [256]f32
+  prev_x: [256]f32
+  prev_y: [256]f32
+  prev_z: [256]f32
+  vx: [256]f32
+  vy: [256]f32
+  vz: [256]f32
+  damage: [256]f32
+  life: [256]f32
+}
+
+hull Obstacles[16] {
+  x: [16]f32
+  y: [16]f32
+  z: [16]f32
+  radius: [16]f32
+  height: [16]f32
+  kind: [16]u32
+  collider_idx: [16]i32
+}
+
+hull FloatingDebris[256, ring] {
+  self_handle: [256]u32
+  alive: [256]u32
+  x: [256]f32
+  y: [256]f32
+  z: [256]f32
+  vx: [256]f32
+  vy: [256]f32
+  vz: [256]f32
+  yaw: [256]f32
+  pitch: [256]f32
+  roll: [256]f32
+  spin: [256]f32
+  scale: [256]f32
+  kind: [256]DebrisKind
+  life: [256]f32
+}
+
+// Hitstop-safe edge-triggered input latch (consumed on first unfrozen step_tick).
+hull ShipInputLatch[32] {
+  buttons: [32]u32
+  sail_delta: [32]i32
+  aim_yaw: [32]f32
+  has_aim: [32]u32
+}

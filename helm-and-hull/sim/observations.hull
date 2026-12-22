@@ -1,0 +1,281 @@
+// Full 64-lane normalized [-1, 1] AgentObs packing with fresh live targets every tick.
+
+use "hull-engine/core/slab.hull"
+use "hull-engine/core/physics.hull"
+use "hull-engine/parts/nn/rl_slab.hull"
+use "hull-engine/parts/water/surface.hull"
+use "../content/defs.hull"
+use "./schema.hull"
+use "./transitions.hull"
+
+fn pack_ship_obs(raw_slot: i32, raw_ship_n: i32, ar: f32, sim_t: f32, storm: f32, wind_ang: f32) {
+  let slot = raw_slot & 31
+  let ship_n = clamp(raw_ship_n, 0, 32)
+  let base = slot * 64
+  let def_id = i32(Ships.def_id[slot]) & 3
+  let c_id = ShipDefs.cannon_def_id[def_id] & 3
+  let max_spd = max(ShipDefs.max_speed[def_id], 1.0)
+  let reload_s = max(CannonDefs.reload_sec[c_id], 0.1)
+  let mx = Ships.x[slot]
+  let mz = Ships.z[slot]
+  let mvx = Ships.vx[slot]
+  let mvz = Ships.vz[slot]
+  let yaw = Ships.yaw[slot]
+  let my_team = Ships.team[slot]
+
+  // 0..13: own pose, velocity, yaw, heel, sail, hp, breach, ram, brace, wave
+  AgentObs.obs[base + 0] = clamp(mx / ar, -1.0, 1.0)
+  AgentObs.obs[base + 1] = clamp(mz / ar, -1.0, 1.0)
+  AgentObs.obs[base + 2] = clamp(mvx / max_spd, -1.0, 1.0)
+  AgentObs.obs[base + 3] = clamp(mvz / max_spd, -1.0, 1.0)
+  AgentObs.obs[base + 4] = sin(yaw)
+  AgentObs.obs[base + 5] = cos(yaw)
+  AgentObs.obs[base + 6] = clamp(Ships.yaw_rate[slot] / 1.5, -1.0, 1.0)
+  AgentObs.obs[base + 7] = clamp(Ships.heel[slot] / 0.65, -1.0, 1.0)
+  AgentObs.obs[base + 8] = clamp(Ships.hp[slot] / max(Ships.max_hp[slot], 1.0), 0.0, 1.0) * 2.0 - 1.0
+  AgentObs.obs[base + 9] = sail_thrust_factor(Ships.sail[slot]) * 2.0 - 1.0
+  AgentObs.obs[base + 10] = clamp(f32(Ships.breached_count[slot]) / 3.0, 0.0, 1.0) * 2.0 - 1.0
+  AgentObs.obs[base + 11] = clamp(1.0 - Ships.ram_cd[slot] / 3.5, 0.0, 1.0) * 2.0 - 1.0
+  AgentObs.obs[base + 12] = clamp(Ships.brace_timer[slot] / 0.6, 0.0, 1.0) * 2.0 - 1.0
+  AgentObs.obs[base + 13] = clamp(wave_height(mx, mz, sim_t, storm) / 3.0, -1.0, 1.0)
+
+  // 14..21: cannon reloads (exact CannonDefs.reload_sec), ammo readiness, wind, speed, arena radial
+  let port_rdy = clamp(1.0 - Ships.port_cd[slot] / reload_s, 0.0, 1.0)
+  let stbd_rdy = clamp(1.0 - Ships.stbd_cd[slot] / reload_s, 0.0, 1.0)
+  let spd = sqrt(mvx * mvx + mvz * mvz)
+  let radial = sqrt(mx * mx + mz * mz)
+  let inward_yaw = atan2(-mx, -mz)
+  let rel_wind = wrap_angle(wind_ang - yaw)
+  AgentObs.obs[base + 14] = port_rdy * 2.0 - 1.0
+  AgentObs.obs[base + 15] = stbd_rdy * 2.0 - 1.0
+  AgentObs.obs[base + 16] = clamp(port_rdy + stbd_rdy - 1.0, -1.0, 1.0)
+  AgentObs.obs[base + 17] = cos(rel_wind)
+  AgentObs.obs[base + 18] = sin(rel_wind)
+  AgentObs.obs[base + 19] = clamp(spd / max_spd, 0.0, 1.0) * 2.0 - 1.0
+  AgentObs.obs[base + 20] = clamp(radial / ar, 0.0, 1.0) * 2.0 - 1.0
+  AgentObs.obs[base + 21] = sin(wrap_angle(inward_yaw - yaw))
+
+  // Fresh live scan: nearest enemy e1, 2nd nearest enemy e2, nearest alive ally, team counts
+  let mut e1_slot: i32 = -1
+  let mut e1_d2: f32 = 1000000000.0
+  let mut e2_slot: i32 = -1
+  let mut e2_d2: f32 = 1000000000.0
+  let mut ally_slot: i32 = -1
+  let mut ally_d2: f32 = 1000000000.0
+  let mut enemy_alive: i32 = 0
+  let mut enemy_total: i32 = 0
+  let mut ally_alive: i32 = 0
+  let mut ally_total: i32 = 0
+
+  for j in 0..ship_n {
+    let s = i32(Ships.order[j]) & 31
+    let active = is_ship_active(Ships.status[s])
+    if Ships.team[s] == my_team {
+      ally_total += 1
+      if active {
+        ally_alive += 1
+        if s != slot {
+          let adx = Ships.x[s] - mx
+          let adz = Ships.z[s] - mz
+          let ad2 = adx * adx + adz * adz
+          if ad2 < ally_d2 {
+            ally_d2 = ad2
+            ally_slot = s
+          }
+        }
+      }
+    } else {
+      enemy_total += 1
+      if active {
+        enemy_alive += 1
+        let edx = Ships.x[s] - mx
+        let edz = Ships.z[s] - mz
+        let ed2 = edx * edx + edz * edz
+        if ed2 < e1_d2 {
+          e2_d2 = e1_d2
+          e2_slot = e1_slot
+          e1_d2 = ed2
+          e1_slot = s
+        } else if ed2 < e2_d2 {
+          e2_d2 = ed2
+          e2_slot = s
+        }
+      }
+    }
+  }
+
+  // Keep Ships.target_h fresh with live e1
+  if e1_slot >= 0 and e1_slot < 32 {
+    Ships.target_h[slot] = Ships.self_h[e1_slot]
+  } else {
+    Ships.target_h[slot] = u32(0)
+  }
+
+  // 22..35: live nearest enemy e1
+  if e1_slot >= 0 and e1_slot < 32 {
+    let dx1 = Ships.x[e1_slot] - mx
+    let dz1 = Ships.z[e1_slot] - mz
+    let dist1 = sqrt(e1_d2)
+    let brg1 = wrap_angle(atan2(dx1, dz1) - yaw)
+    let sin_b1 = sin(brg1)
+    AgentObs.obs[base + 22] = clamp(dx1 / ar, -1.0, 1.0)
+    AgentObs.obs[base + 23] = clamp(dz1 / ar, -1.0, 1.0)
+    AgentObs.obs[base + 24] = clamp(dist1 / ar, 0.0, 1.0) * 2.0 - 1.0
+    AgentObs.obs[base + 25] = sin_b1
+    AgentObs.obs[base + 26] = cos(brg1)
+    AgentObs.obs[base + 27] = clamp(abs(sin_b1) * 2.0 - 1.0, -1.0, 1.0)
+    AgentObs.obs[base + 28] = clamp((Ships.vx[e1_slot] - mvx) / (max_spd * 2.0), -1.0, 1.0)
+    AgentObs.obs[base + 29] = clamp((Ships.vz[e1_slot] - mvz) / (max_spd * 2.0), -1.0, 1.0)
+    AgentObs.obs[base + 30] = clamp(Ships.hp[e1_slot] / max(Ships.max_hp[e1_slot], 1.0), 0.0, 1.0) * 2.0 - 1.0
+    AgentObs.obs[base + 31] = sin(wrap_angle(Ships.yaw[e1_slot] - yaw))
+    AgentObs.obs[base + 32] = cos(wrap_angle(Ships.yaw[e1_slot] - yaw))
+    AgentObs.obs[base + 33] = ship_status_norm(Ships.status[e1_slot])
+    AgentObs.obs[base + 34] = clamp(f32(Ships.def_id[e1_slot]) - 1.0, -1.0, 1.0)
+    AgentObs.obs[base + 35] = 1.0
+  } else {
+    AgentObs.obs[base + 22] = 0.0
+    AgentObs.obs[base + 23] = 0.0
+    AgentObs.obs[base + 24] = 1.0
+    AgentObs.obs[base + 25] = 0.0
+    AgentObs.obs[base + 26] = 0.0
+    AgentObs.obs[base + 27] = -1.0
+    AgentObs.obs[base + 28] = 0.0
+    AgentObs.obs[base + 29] = 0.0
+    AgentObs.obs[base + 30] = -1.0
+    AgentObs.obs[base + 31] = 0.0
+    AgentObs.obs[base + 32] = 0.0
+    AgentObs.obs[base + 33] = -1.0
+    AgentObs.obs[base + 34] = 0.0
+    AgentObs.obs[base + 35] = -1.0
+  }
+
+  // 36..47: 2nd nearest enemy e2 + fleet alive ratios + match progress + storm
+  if e2_slot >= 0 and e2_slot < 32 {
+    let dx2 = Ships.x[e2_slot] - mx
+    let dz2 = Ships.z[e2_slot] - mz
+    let dist2 = sqrt(e2_d2)
+    let brg2 = wrap_angle(atan2(dx2, dz2) - yaw)
+    AgentObs.obs[base + 36] = clamp(dx2 / ar, -1.0, 1.0)
+    AgentObs.obs[base + 37] = clamp(dz2 / ar, -1.0, 1.0)
+    AgentObs.obs[base + 38] = clamp(dist2 / ar, 0.0, 1.0) * 2.0 - 1.0
+    AgentObs.obs[base + 39] = sin(brg2)
+    AgentObs.obs[base + 40] = cos(brg2)
+    AgentObs.obs[base + 41] = clamp(Ships.hp[e2_slot] / max(Ships.max_hp[e2_slot], 1.0), 0.0, 1.0) * 2.0 - 1.0
+    AgentObs.obs[base + 42] = 1.0
+  } else {
+    AgentObs.obs[base + 36] = 0.0
+    AgentObs.obs[base + 37] = 0.0
+    AgentObs.obs[base + 38] = 1.0
+    AgentObs.obs[base + 39] = 0.0
+    AgentObs.obs[base + 40] = 0.0
+    AgentObs.obs[base + 41] = -1.0
+    AgentObs.obs[base + 42] = -1.0
+  }
+  AgentObs.obs[base + 43] = clamp(f32(enemy_alive) / max(f32(enemy_total), 1.0), 0.0, 1.0) * 2.0 - 1.0
+  AgentObs.obs[base + 44] = clamp(f32(ally_alive) / max(f32(ally_total), 1.0), 0.0, 1.0) * 2.0 - 1.0
+  AgentObs.obs[base + 45] = clamp(f32(Clock.tick[0]) / max(f32(Match.max_ticks[0]), 1.0), 0.0, 1.0) * 2.0 - 1.0
+  AgentObs.obs[base + 46] = clamp(Episode.progress[0], 0.0, 1.0) * 2.0 - 1.0
+  AgentObs.obs[base + 47] = clamp(storm / 1.5, 0.0, 1.0) * 2.0 - 1.0
+
+  // 48..57: nearest friendly ally + separation cue + nearest obstacle clearance & avoid bearing
+  if ally_slot >= 0 and ally_slot < 32 {
+    let dxa = Ships.x[ally_slot] - mx
+    let dza = Ships.z[ally_slot] - mz
+    let dista = sqrt(ally_d2)
+    let brga = wrap_angle(atan2(dxa, dza) - yaw)
+    AgentObs.obs[base + 48] = clamp(dxa / ar, -1.0, 1.0)
+    AgentObs.obs[base + 49] = clamp(dza / ar, -1.0, 1.0)
+    AgentObs.obs[base + 50] = clamp(dista / ar, 0.0, 1.0) * 2.0 - 1.0
+    AgentObs.obs[base + 51] = sin(brga)
+    AgentObs.obs[base + 52] = cos(brga)
+    AgentObs.obs[base + 53] = clamp((20.0 - dista) / 20.0, 0.0, 1.0) * 2.0 - 1.0
+  } else {
+    AgentObs.obs[base + 48] = 0.0
+    AgentObs.obs[base + 49] = 0.0
+    AgentObs.obs[base + 50] = 1.0
+    AgentObs.obs[base + 51] = 0.0
+    AgentObs.obs[base + 52] = 0.0
+    AgentObs.obs[base + 53] = -1.0
+  }
+
+  let clr = clearance_at(mx, mz, ShipDefs.radius[def_id], ar)
+  let mut obs_d: f32 = ar
+  let mut avoid_x: f32 = -mx
+  let mut avoid_z: f32 = -mz
+  let mut rcount = i32(Obstacles.len)
+  if rcount > 16 {
+    rcount = 16
+  }
+  for r in 0..rcount {
+    let odx = mx - Obstacles.x[r]
+    let odz = mz - Obstacles.z[r]
+    let d = sqrt(odx * odx + odz * odz) - Obstacles.radius[r]
+    if d < obs_d {
+      obs_d = d
+      avoid_x = odx
+      avoid_z = odz
+    }
+  }
+  let avoid_brg = wrap_angle(atan2(avoid_x, avoid_z) - yaw)
+  AgentObs.obs[base + 54] = clamp(clr / 40.0, -1.0, 1.0)
+  AgentObs.obs[base + 55] = clamp(obs_d / ar, 0.0, 1.0) * 2.0 - 1.0
+  AgentObs.obs[base + 56] = sin(avoid_brg)
+  AgentObs.obs[base + 57] = cos(avoid_brg)
+
+  // 58..63: 4 own hull section HP ratios (bow, port, stbd, mast) + nearest incoming projectile threat
+  let s_base = (slot * 6) & 255
+  let s_max = max(HullSections.max_hp[s_base], 1.0)
+  let bow_hp = HullSections.hp[s_base] / s_max
+  let port_hp = 0.5 * (HullSections.hp[(s_base + 1) & 255] + HullSections.hp[(s_base + 2) & 255]) / s_max
+  let stbd_hp = 0.5 * (HullSections.hp[(s_base + 3) & 255] + HullSections.hp[(s_base + 4) & 255]) / s_max
+  let mast_hp = HullSections.hp[(s_base + 5) & 255] / s_max
+  AgentObs.obs[base + 58] = clamp(bow_hp, 0.0, 1.0) * 2.0 - 1.0
+  AgentObs.obs[base + 59] = clamp(port_hp, 0.0, 1.0) * 2.0 - 1.0
+  AgentObs.obs[base + 60] = clamp(stbd_hp, 0.0, 1.0) * 2.0 - 1.0
+  AgentObs.obs[base + 61] = clamp(mast_hp, 0.0, 1.0) * 2.0 - 1.0
+
+  let mut best_pd2: f32 = 6400.0
+  let mut threat_brg: f32 = 0.0
+  let mut has_threat: i32 = 0
+  let mut pn = i32(Projectiles.len)
+  if pn > 256 {
+    pn = 256
+  }
+  for k in 0..pn {
+    let ps = i32(Projectiles.order[k]) & 255
+    if Projectiles.team[ps] == my_team {
+      continue
+    }
+    let pdx = Projectiles.x[ps] - mx
+    let pdz = Projectiles.z[ps] - mz
+    let pd2 = pdx * pdx + pdz * pdz
+    if pd2 < best_pd2 {
+      best_pd2 = pd2
+      threat_brg = wrap_angle(atan2(pdx, pdz) - yaw)
+      has_threat = 1
+    }
+  }
+  if has_threat != 0 {
+    AgentObs.obs[base + 62] = clamp(1.0 - sqrt(best_pd2) / 80.0, 0.0, 1.0) * 2.0 - 1.0
+    AgentObs.obs[base + 63] = sin(threat_brg)
+  } else {
+    AgentObs.obs[base + 62] = -1.0
+    AgentObs.obs[base + 63] = 0.0
+  }
+}
+
+fn stage_pack_agent_obs() {
+  let mut n = i32(Ships.len)
+  if n > 32 {
+    n = 32
+  }
+  AgentObs.len = u32(n)
+  let ar = max(Match.arena_radius[0], 1.0)
+  let sim_t = Clock.sim_time[0]
+  let storm = Environment.storm[0]
+  let wind_ang = Environment.wind_angle[0]
+  for i in 0..n {
+    let slot = i32(Ships.order[i]) & 31
+    pack_ship_obs(slot, n, ar, sim_t, storm, wind_ang)
+  }
+}

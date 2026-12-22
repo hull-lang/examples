@@ -1,0 +1,146 @@
+// Symmetric contact reaction: ship-vs-ship ramming, rocks, arena bounds, and projectile hits.
+
+use "hull-engine/core/slab.hull"
+use "hull-engine/core/physics.hull"
+use "./schema.hull"
+use "./transitions.hull"
+use "./damage.hull"
+use "./projectiles.hull"
+use "./spawning.hull"
+
+fn stage_contacts() {
+  let mut ccount = i32(Contacts.len)
+  if ccount > 512 {
+    ccount = 512
+  }
+  for i in 0..ccount {
+    let kind = Contacts.kind[i]
+    let a = Contacts.a_idx[i]
+    let b = Contacts.b_idx[i]
+    let nx = Contacts.nx[i]
+    let nz = Contacts.nz[i]
+    let imp = Contacts.impulse[i]
+
+    if kind == u32(1) and a >= 0 and b >= 0 and a < 32 and b < 32 {
+      // Ship-vs-Ship symmetric separation + bow-closing-velocity ram advantage
+      let push = imp * 0.52
+      Ships.x[a] += nx * push
+      Ships.z[a] += nz * push
+      Ships.x[b] -= nx * push
+      Ships.z[b] -= nz * push
+
+      let vax = Ships.vx[a]
+      let vaz = Ships.vz[a]
+      let vbx = Ships.vx[b]
+      let vbz = Ships.vz[b]
+      let rel_n = (vax - vbx) * nx + (vaz - vbz) * nz
+      if rel_n < 0.0 {
+        let j = -rel_n * 0.65
+        Ships.vx[a] += nx * j
+        Ships.vz[a] += nz * j
+        Ships.vx[b] -= nx * j
+        Ships.vz[b] -= nz * j
+
+        let impact_spd = -rel_n
+        if impact_spd > 4.5 and Ships.team[a] != Ships.team[b] {
+          let ram_dmg = clamp((impact_spd - 4.0) * 3.8, 6.0, 32.0)
+          // Normal (nx, nz) points from B toward A.
+          let fax = sin(Ships.yaw[a])
+          let faz = cos(Ships.yaw[a])
+          let fbx = sin(Ships.yaw[b])
+          let fbz = cos(Ships.yaw[b])
+
+          let bow_a = max(0.0, fax * (-nx) + faz * (-nz))
+          let app_a = max(0.0, vax * (-nx) + vaz * (-nz))
+          let boost_a = if Ships.ram_cd[a] > 2.4 {
+            1.35
+          } else {
+            1.0
+          }
+          let score_a = bow_a * app_a * boost_a
+
+          let bow_b = max(0.0, fbx * nx + fbz * nz)
+          let app_b = max(0.0, vbx * nx + vbz * nz)
+          let boost_b = if Ships.ram_cd[b] > 2.4 {
+            1.35
+          } else {
+            1.0
+          }
+          let score_b = bow_b * app_b * boost_b
+
+          let denom = score_a + score_b
+          let adv_a = if denom > 0.001 {
+            score_a / denom
+          } else {
+            0.5
+          }
+          let adv_b = if denom > 0.001 {
+            score_b / denom
+          } else {
+            0.5
+          }
+          let dmg_to_b = ram_dmg * (0.55 + 0.9 * adv_a)
+          let dmg_to_a = ram_dmg * (0.55 + 0.9 * adv_b)
+          let mid_y = 0.5 * (Ships.y[a] + Ships.y[b]) + 1.2
+          damage_section(a, b, Contacts.px[i], mid_y, Contacts.pz[i], dmg_to_a)
+          damage_section(b, a, Contacts.px[i], mid_y, Contacts.pz[i], dmg_to_b)
+        }
+      }
+    } else if kind == u32(2) and a >= 0 and a < 32 {
+      // Ship-vs-Rock slide out
+      Ships.x[a] += nx * (imp + 0.05)
+      Ships.z[a] += nz * (imp + 0.05)
+      let vn = Ships.vx[a] * nx + Ships.vz[a] * nz
+      if vn < 0.0 {
+        Ships.vx[a] -= nx * vn * 1.15
+        Ships.vz[a] -= nz * vn * 1.15
+        if -vn > 6.5 {
+          damage_section(a, -1, Contacts.px[i], Contacts.py[i], Contacts.pz[i], (-vn - 5.5) * 1.8)
+        }
+      }
+    } else if kind == u32(3) and a >= 0 and a < 32 {
+      // Arena boundary soft pushback
+      Ships.x[a] += nx * (imp + 0.05)
+      Ships.z[a] += nz * (imp + 0.05)
+      let vn = Ships.vx[a] * nx + Ships.vz[a] * nz
+      if vn < 0.0 {
+        Ships.vx[a] -= nx * vn * 1.1
+        Ships.vz[a] -= nz * vn * 1.1
+      }
+    } else if kind == u32(4) and a >= 0 and a < 256 and b >= 0 and b < 32 {
+      // Projectile hit ship hull
+      if Projectiles.alive[a] != u32(0) {
+        let atk_slot = i32(Projectiles.owner_slot[a])
+        let owner_h = Projectiles.owner[a]
+        let valid_atk = if alive(Ships, owner_h) {
+          atk_slot
+        } else {
+          -1
+        }
+        Match.broadside_hits[0] += u32(1)
+        damage_section(b, valid_atk, Contacts.px[i], Contacts.py[i], Contacts.pz[i], imp)
+        remove_projectile_slot(a)
+      }
+    } else if kind == u32(5) and a >= 0 and a < 256 {
+      // Projectile hit rock
+      if Projectiles.alive[a] != u32(0) {
+        push_vfx(
+          u32(5),
+          Contacts.px[i],
+          Contacts.py[i],
+          Contacts.pz[i],
+          nx * 4.0,
+          3.0,
+          nz * 4.0,
+          1.0,
+          u32(4288256409)
+        )
+        remove_projectile_slot(a)
+      }
+    }
+  }
+
+  // Keep Transforms and Colliders 100% synced with post-contact Ship poses every tick.
+  sync_poses_and_colliders()
+  update_match_outcome()
+}

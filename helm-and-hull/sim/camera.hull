@@ -1,0 +1,41 @@
+// Storm tactical follow camera with subtle combat framing and trauma shake decay.
+
+use "hull-engine/core/slab.hull"
+use "./schema.hull"
+use "./transitions.hull"
+
+fn stage_late_camera(dt: f32) {
+  if Ships.len == 0 {
+    return
+  }
+  let s0 = i32(Ships.order[0]) & 31
+  let sx = Ships.x[s0]
+  let sy = Ships.y[s0]
+  let sz = Ships.z[s0]
+  let syaw = Ships.yaw[s0]
+
+  let mut tgt_x = sx
+  let mut tgt_z = sz
+  let es = pick_nearest_enemy_slot(s0)
+  if es >= 0 and es < 32 {
+    let dx = Ships.x[es] - sx
+    let dz = Ships.z[es] - sz
+    let dist = sqrt(dx * dx + dz * dz)
+    if dist < 90.0 {
+      tgt_x = sx + dx * 0.14
+      tgt_z = sz + dz * 0.14
+    }
+  }
+
+  let desired_x = sx - sin(syaw) * 34.0
+  let desired_y = sy + 20.0
+  let desired_z = sz - cos(syaw) * 34.0
+  let blend = clamp(4.5 * dt, 0.0, 1.0)
+  Camera.pos_x[0] += (desired_x - Camera.pos_x[0]) * blend
+  Camera.pos_y[0] += (desired_y - Camera.pos_y[0]) * blend
+  Camera.pos_z[0] += (desired_z - Camera.pos_z[0]) * blend
+  Camera.target_x[0] += (tgt_x - Camera.target_x[0]) * blend
+  Camera.target_y[0] += ((sy + 2.0) - Camera.target_y[0]) * blend
+  Camera.target_z[0] += (tgt_z - Camera.target_z[0]) * blend
+  Camera.shake[0] = max(0.0, Camera.shake[0] - Camera.shake_decay[0] * dt)
+}
