@@ -29,7 +29,9 @@ const DAWN_CANDIDATES = [
   resolve(ROOT, "../cosmos/node_modules/webgpu/index.js"),
   resolve(ROOT, "../../hull-cosmos/node_modules/webgpu/index.js"),
 ];
-const HAS_DAWN_MODULE = DAWN_CANDIDATES.some((p) => existsSync(p));
+const HAS_DAWN_GPU =
+  process.env.HULL_REQUIRE_DAWN === "1" ||
+  (process.platform !== "linux" && DAWN_CANDIDATES.some((p) => existsSync(p)));
 const TEX_COPY_SRC = 0x01, TEX_RENDER_ATTACHMENT = 0x10;
 
 interface DawnProvider { requestAdapter(): Promise<DawnAdapterLike | null>; }
@@ -122,7 +124,7 @@ describe("Offline WGSL verification across Helm & Hull .hull shader modules", ()
   });
 });
 
-describe.skipIf(!HAS_DAWN_MODULE && process.env.HULL_REQUIRE_DAWN !== "1")(
+describe.skipIf(!HAS_DAWN_GPU)(
   "Dawn/Metal headless WebGPU rendering & 0/0/0 leak verification",
   () => {
   beforeAll(async () => {
