@@ -20,12 +20,12 @@
     "qa": "node scripts/qa-capture.mjs"
   },
   "dependencies": {
-    "@hull-lang/sdk": "^0.9.1",
+    "@hull-lang/sdk": "^0.9.2",
     "@solidjs/web": "^2.0.5",
     "solid-js": "^2.0.5"
   },
   "devDependencies": {
-    "@hull-lang/vite": "^0.9.1",
+    "@hull-lang/vite": "^0.9.2",
     "@solidjs/vite-plugin": "^3.0.1",
     "@webgpu/types": "^0.1.60",
     "binaryen": "132.0.0",
