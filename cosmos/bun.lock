@@ -5,12 +5,12 @@
     "": {
       "name": "@hull-lang/example-cosmos",
       "dependencies": {
-        "@hull-lang/sdk": "^0.9.1",
+        "@hull-lang/sdk": "^0.9.2",
         "@solidjs/web": "^2.0.5",
         "solid-js": "^2.0.5",
       },
       "devDependencies": {
-        "@hull-lang/vite": "^0.9.1",
+        "@hull-lang/vite": "^0.9.2",
         "@solidjs/vite-plugin": "^3.0.1",
         "@webgpu/types": "^0.1.60",
         "binaryen": "132.0.0",
@@ -35,9 +35,9 @@
 
     "@emnapi/wasi-threads": ["@emnapi/wasi-threads@1.2.3", "", { "dependencies": { "tslib": "^2.4.0" } }, "sha512-ELEBe8PsLvvJ6QMr0zLt8ffvOHW/dc1m3CEzNMg7aJUv3bMaoDtw2TXyDAwkYBuroxxuHEwhRTLJSe5sya547g=="],
 
-    "@hull-lang/sdk": ["@hull-lang/sdk@0.9.1", "", { "peerDependencies": { "react": ">=18.0.0", "solid-js": ">=2.0.0" }, "optionalPeers": ["react", "solid-js"] }, "sha512-STsub1lzp49smB73yF8581vIRpKY8agv+BfYC6lu2FE4n9V+k2I+ZZbXHRX/R4h9l/ffMRa87h4eCcqAHb+SjA=="],
+    "@hull-lang/sdk": ["@hull-lang/sdk@0.9.2", "", { "peerDependencies": { "react": ">=18.0.0", "solid-js": ">=2.0.0" }, "optionalPeers": ["react", "solid-js"] }, "sha512-/mnq/OggHrzdPezuFZhhMop5hSIz3P7/Go4PcuL+A9wlrNYxObkjnHGxSJ4Obck8IK0OHXImP27vom0IKFOQ2g=="],
 
-    "@hull-lang/vite": ["@hull-lang/vite@0.9.1", "", { "dependencies": { "@hull-lang/sdk": "0.9.1" }, "peerDependencies": { "vite": ">=6.0.0" }, "bin": { "hull-vite": "dist/cli.js" } }, "sha512-ZI1XZUD3dsMfN3Ux84754oCkNhrosw2L3mYWOtyJTBXpEdnH5F4mv4rVAoTMNz+2/4nrPwlwAAXqpURsgvRjlg=="],
+    "@hull-lang/vite": ["@hull-lang/vite@0.9.2", "", { "dependencies": { "@hull-lang/sdk": "0.9.2" }, "peerDependencies": { "vite": ">=6.0.0" }, "bin": { "hull-vite": "dist/cli.js" } }, "sha512-eThcAmIyU3tSM1VXytGodXpJGod+2WLUkXlvIjdD+Op/5bP4gwkd7Y3jphaEksAtOAN8jOWdnr3jZVAcsNY2xA=="],
 
     "@jridgewell/gen-mapping": ["@jridgewell/gen-mapping@0.3.13", "", { "dependencies": { "@jridgewell/sourcemap-codec": "^1.5.0", "@jridgewell/trace-mapping": "^0.3.24" } }, "sha512-2kkt/7niJ6MgEPxF0bYdQ6etZaA+fQvDcLKckhy1yIQOzaoKjBBjSj63/aLVjYE3qhRt5dvM+uUyfCg6UKCBbA=="],
 
