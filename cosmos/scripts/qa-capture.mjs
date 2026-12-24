@@ -181,9 +181,10 @@ async function playTo(show, time) {
   await device.queue.onSubmittedWorkDone();
 }
 
-const report = { particles: PARTICLE_COUNT, shots: [], timing: [], leaks: null, gpuErrors };
+const report = { particles: PARTICLE_COUNT, stepTune: null, shots: [], timing: [], leaks: null, gpuErrors };
 
 const show = await openShow(WIDTH, HEIGHT, false);
+report.stepTune = show.cosmos.stepTune;
 for (const shot of shots) {
   await playTo(show, shot.at);
   const file = join(out, `${shot.name}.png`);
@@ -209,6 +210,7 @@ if (full) {
       report.timing.push({
         size: `${width}x${height}`,
         shot: shot.name,
+        stepTune: bench.cosmos.stepTune,
         wallP50Ms: Number(samples[45].toFixed(2)),
         wallP95Ms: Number(samples[85].toFixed(2)),
         gpuUs: { ...bench.cosmos.timer.getPassUs() },
