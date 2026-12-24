@@ -1,0 +1,6 @@
+// cosmos.hull is an intentional single-file 1,663-line demo kernel; allow up to 2,000 lines under hull 0.8+ lint.
+config {
+  lint {
+    max_file_lines: 2000
+  }
+}

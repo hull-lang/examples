@@ -6,13 +6,17 @@ import {
   createShaderBindGroup,
   createTableBuffers,
   dispatchChainedCompute,
+  tuneComputeKernel,
   type ComputeDispatchSpec,
   type GpuContext,
   type GpuResizeOptions,
+  type MipPyramidHandle,
+  type TableBuffersHandle,
 } from "@hull-lang/sdk";
 import computeWgsl, {
   ENTRY_BINDINGS as COMPUTE_BINDINGS,
   ENTRY_POINTS as COMPUTE,
+  TUNE_SPACES as COMPUTE_TUNE_SPACES,
 } from "./cosmos.hull?compute";
 import { HULL_LAYOUT, type HullProgram } from "./cosmos.hull?wasm";
 import postWgsl, { ENTRY_BINDINGS as POST_BINDINGS, ENTRY_POINTS as POST } from "./post.wgsl";
@@ -24,7 +28,11 @@ export type CosmosContext = Pick<
 >;
 
 export const PARTICLE_COUNT = HULL_LAYOUT.tables.Particles.capacity;
-const WORKGROUPS = Math.ceil(PARTICLE_COUNT / 64);
+const INIT_WORKGROUPS = Math.ceil(PARTICLE_COUNT / 64);
+// Generous one-time budget so 12-variant WGSL compilation + search finishes and caches for 14 days
+// instead of timing out as incomplete and re-running on every visit.
+const STEP_TUNE_BUDGET_MS = 1200;
+const STEP_TUNE_MIN_SAMPLE_MS = 1.5;
 const SAMPLES = 4;
 const DEPTH: GPUTextureFormat = "depth24plus";
 const BODIES = 28;
@@ -184,6 +192,188 @@ interface ScreenPass {
   readonly group: GPUBindGroup;
 }
 
+export type StepTuneResult =
+  | {
+      readonly status: "tuned" | "default";
+      readonly workgroupSize: number;
+      readonly elementsPerInvocation: number;
+      readonly speedup: number;
+    }
+  | {
+      readonly status: "cached" | "incomplete" | "aborted";
+      readonly workgroupSize: number;
+      readonly elementsPerInvocation: number;
+    }
+  | {
+      readonly status: "failed";
+      readonly workgroupSize: number;
+      readonly elementsPerInvocation: number;
+      readonly error: string;
+    };
+
+interface TunedStepPipeline {
+  readonly pipeline: GPUComputePipeline;
+  readonly info: StepTuneResult;
+}
+
+/**
+ * Temporarily stages the cosmic-web epoch (48-iteration bridge search at zoom 10.08)
+ * in `prog.tables.Director`, uploads it to the scratch `Director` GPU buffer, and
+ * restores `prog.tables.Director` synchronously in `finally` so the live `Director`
+ * GPU buffer stays untouched.
+ */
+function uploadCosmicWebTuningDirector(
+  prog: HullProgram,
+  scratchTables: TableBuffersHandle<"Director" | "Particles">,
+): void {
+  const director = prog.tables.Director;
+  const prevDt = director.dt[0] ?? 0;
+  const prevClock = director.clock[0] ?? 0;
+  const prevTime = director.time[0] ?? 0;
+  const prevZoom = director.zoom[0] ?? 0;
+  const prevFinale = director.finale[0] ?? 0;
+  const prevScaleD = director.scale_d[0] ?? 0;
+  const prevAlphaD = director.alpha_d[0] ?? 0;
+  const prevFwdX = director.forward[0] ?? 0;
+  const prevFwdY = director.forward[1] ?? 0;
+  const prevFwdZ = director.forward[2] ?? 0;
+
+  director.dt[0] = 1 / 60;
+  director.clock[0] = 30.4;
+  director.time[0] = 30.4;
+  director.zoom[0] = 10.08;
+  director.finale[0] = 0;
+  director.scale_d[0] = 1;
+  director.alpha_d[0] = 1;
+  director.forward[0] = 0;
+  director.forward[1] = 0;
+  director.forward[2] = -1;
+  try {
+    scratchTables.uploadTable(prog, "Director");
+  } finally {
+    director.dt[0] = prevDt;
+    director.clock[0] = prevClock;
+    director.time[0] = prevTime;
+    director.zoom[0] = prevZoom;
+    director.finale[0] = prevFinale;
+    director.scale_d[0] = prevScaleD;
+    director.alpha_d[0] = prevAlphaD;
+    director.forward[0] = prevFwdX;
+    director.forward[1] = prevFwdY;
+    director.forward[2] = prevFwdZ;
+  }
+}
+
+async function tuneStepParticles(
+  device: GPUDevice,
+  prog: HullProgram,
+  tables: TableBuffersHandle<"Director" | "Bodies" | "Particles">,
+  initPipeline: GPUComputePipeline,
+  defaultStepPipeline: GPUComputePipeline,
+  signal?: AbortSignal,
+): Promise<TunedStepPipeline> {
+  const space = COMPUTE_TUNE_SPACES.step_particles;
+  const defaultWorkgroup = space.defaultWorkgroup;
+  const defaultElements = space.defaultItems * space.defaultVec;
+  if (signal?.aborted) {
+    return {
+      pipeline: defaultStepPipeline,
+      info: { status: "aborted", workgroupSize: defaultWorkgroup, elementsPerInvocation: defaultElements },
+    };
+  }
+
+  let scratch: TableBuffersHandle<"Director" | "Particles"> | undefined;
+  const ensureScratch = (): TableBuffersHandle<"Director" | "Particles"> => {
+    if (scratch) return scratch;
+    tables.uploadTable(prog, "Bodies");
+    const next = createTableBuffers(device, HULL_LAYOUT, ["Director", "Particles"] as const);
+    scratch = next;
+    uploadCosmicWebTuningDirector(prog, next);
+    const initScratchGroup = createShaderBindGroup(device, initPipeline, COMPUTE_BINDINGS.init_particles, 0, {
+      _tbl_Particles: next.buffers.Particles,
+    });
+    const encoder = device.createCommandEncoder({ label: "cosmos-tune-init" });
+    dispatchChainedCompute(encoder, [
+      { label: "tune-init", pipeline: initPipeline, bindGroups: [initScratchGroup], workgroups: [INIT_WORKGROUPS] },
+    ]);
+    device.queue.submit([encoder.finish()]);
+    return next;
+  };
+
+  try {
+    const tuned = await tuneComputeKernel(
+      device,
+      computeWgsl,
+      space,
+      (pipeline) => {
+        const buffers = ensureScratch().buffers;
+        return createShaderBindGroup(device, pipeline, COMPUTE_BINDINGS.step_particles, 0, {
+          _tbl_Particles: buffers.Particles,
+          _tbl_Bodies: tables.buffers.Bodies,
+          _tbl_Director: buffers.Director,
+        });
+      },
+      PARTICLE_COUNT,
+      {
+        budgetMs: STEP_TUNE_BUDGET_MS,
+        minSampleMs: STEP_TUNE_MIN_SAMPLE_MS,
+        shouldAbort: () => signal?.aborted === true,
+      },
+    );
+    if (signal?.aborted || tuned.stats.aborted) {
+      return {
+        pipeline: defaultStepPipeline,
+        info: { status: "aborted", workgroupSize: defaultWorkgroup, elementsPerInvocation: defaultElements },
+      };
+    }
+    if (tuned.cached) {
+      return {
+        pipeline: tuned.pipeline,
+        info: {
+          status: "cached",
+          workgroupSize: tuned.workgroupSize,
+          elementsPerInvocation: tuned.elementsPerInvocation,
+        },
+      };
+    }
+    if (!tuned.stats.completed) {
+      return {
+        pipeline: defaultStepPipeline,
+        info: { status: "incomplete", workgroupSize: defaultWorkgroup, elementsPerInvocation: defaultElements },
+      };
+    }
+    const status =
+      tuned.workgroupSize !== defaultWorkgroup || tuned.elementsPerInvocation !== defaultElements
+        ? "tuned"
+        : "default";
+    return {
+      pipeline: tuned.pipeline,
+      info: {
+        status,
+        workgroupSize: tuned.workgroupSize,
+        elementsPerInvocation: tuned.elementsPerInvocation,
+        speedup: tuned.stats.speedup,
+      },
+    };
+  } catch (err) {
+    const error = err instanceof Error ? err.message : String(err);
+    console.warn("[cosmos] GPU step_particles autotune failed; using default pipeline:", err);
+    return {
+      pipeline: defaultStepPipeline,
+      info: { status: "failed", workgroupSize: defaultWorkgroup, elementsPerInvocation: defaultElements, error },
+    };
+  } finally {
+    if (scratch) {
+      try {
+        await device.queue.onSubmittedWorkDone();
+      } catch {
+        // Device may be lost; still release scratch buffers.
+      }
+      scratch.destroy();
+    }
+  }
+}
+
 /**
  * Owns every GPU resource of the show. The caller steps `prog`, then calls
  * `frame(view, dt)`. All bind groups and pass descriptors are built at init or
@@ -201,80 +391,106 @@ export async function createCosmos(
     passes: opts.profile ? PASSES : [],
     ...(opts.signal ? { signal: opts.signal } : {}),
     createPipelines: async (modules, graphCtx: CosmosContext) => {
-      const pipes = await createPipelines(modules, graphCtx);
+      const basePipes = await createPipelines(modules, graphCtx);
       const tables = createTableBuffers(device, HULL_LAYOUT, ["Director", "Bodies", "Particles"] as const);
-      const { Director, Bodies, Particles } = tables.buffers;
-      const sphere = indexBuffer(device, "sphere-indices", gridIndices(72, 36));
-      const ball = indexBuffer(device, "ball-indices", gridIndices(18, 10));
-      const look = device.createBuffer({
-        label: "look",
-        size: 16,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-      });
-      const planet = createMipPyramid(device, {
-        width: 2048,
-        height: 1024,
-        format: "rgba8unorm",
-        levels: 9,
-        label: "planet-map",
-      });
-      const planetSmp = device.createSampler({
-        addressModeU: "repeat",
-        magFilter: "linear",
-        minFilter: "linear",
-        mipmapFilter: "linear",
-        maxAnisotropy: 8,
-      });
-      const smp = device.createSampler({ magFilter: "linear", minFilter: "linear", mipmapFilter: "linear" });
-
-      const cam = Director;
-      const solid = { cam, bodies: Bodies, planet_tex: planet.fullView, planet_smp: planetSmp };
-      const groups = {
-        init: createShaderBindGroup(device, pipes.init, COMPUTE_BINDINGS.init_particles, 0, {
-          _tbl_Particles: Particles,
-        }),
-        step: createShaderBindGroup(device, pipes.step, COMPUTE_BINDINGS.step_particles, 0, {
-          _tbl_Particles: Particles,
-          _tbl_Bodies: Bodies,
-          _tbl_Director: Director,
-        }),
-        sky: createRenderBindGroup(device, pipes.sky, BINDINGS.vs_screen, BINDINGS.fs_sky, 0, { cam }),
-        body: createRenderBindGroup(device, pipes.body, BINDINGS.vs_body, BINDINGS.fs_solid, 0, solid),
-        site: createRenderBindGroup(device, pipes.site, BINDINGS.vs_site, BINDINGS.fs_solid, 0, solid),
-        bond: createRenderBindGroup(device, pipes.bond, BINDINGS.vs_bond, BINDINGS.fs_solid, 0, solid),
-        sheet: createRenderBindGroup(device, pipes.sheet, BINDINGS.vs_sheet, BINDINGS.fs_sheet, 0, {
-          cam,
-          bodies: Bodies,
-        }),
-        arc: createRenderBindGroup(device, pipes.arc, BINDINGS.vs_arc, BINDINGS.fs_arc, 0, { cam, bodies: Bodies }),
-        mote: createRenderBindGroup(device, pipes.mote, BINDINGS.vs_mote, BINDINGS.fs_mote, 0, {
-          cam,
-          parts: Particles,
-        }),
+      let sphere: GPUBuffer | undefined;
+      let ball: GPUBuffer | undefined;
+      let look: GPUBuffer | undefined;
+      let planet: MipPyramidHandle | undefined;
+      const destroyOwned = (): void => {
+        planet?.destroy();
+        look?.destroy();
+        ball?.destroy();
+        sphere?.destroy();
+        tables.destroy();
       };
+      try {
+        const { Director, Bodies, Particles } = tables.buffers;
+        const stepTuned = await tuneStepParticles(
+          device,
+          prog,
+          tables,
+          basePipes.init,
+          basePipes.step,
+          opts.signal,
+        );
+        opts.signal?.throwIfAborted();
+        const pipes = { ...basePipes, step: stepTuned.pipeline };
+        const stepWorkgroups = Math.max(
+          1,
+          Math.ceil(PARTICLE_COUNT / (stepTuned.info.workgroupSize * stepTuned.info.elementsPerInvocation)),
+        );
+        sphere = indexBuffer(device, "sphere-indices", gridIndices(72, 36));
+        ball = indexBuffer(device, "ball-indices", gridIndices(18, 10));
+        look = device.createBuffer({
+          label: "look",
+          size: 16,
+          usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        });
+        planet = createMipPyramid(device, {
+          width: 2048,
+          height: 1024,
+          format: "rgba8unorm",
+          levels: 9,
+          label: "planet-map",
+        });
+        const planetSmp = device.createSampler({
+          addressModeU: "repeat",
+          magFilter: "linear",
+          minFilter: "linear",
+          mipmapFilter: "linear",
+          maxAnisotropy: 8,
+        });
+        const smp = device.createSampler({ magFilter: "linear", minFilter: "linear", mipmapFilter: "linear" });
 
-      return {
-        pipes,
-        groups,
-        tables,
-        sphere,
-        ball,
-        look,
-        planet,
-        smp,
-        destroy: () => {
-          tables.destroy();
-          sphere.destroy();
-          ball.destroy();
-          look.destroy();
-          planet.destroy();
-        },
-      };
+        const cam = Director;
+        const solid = { cam, bodies: Bodies, planet_tex: planet.fullView, planet_smp: planetSmp };
+        const groups = {
+          init: createShaderBindGroup(device, pipes.init, COMPUTE_BINDINGS.init_particles, 0, {
+            _tbl_Particles: Particles,
+          }),
+          step: createShaderBindGroup(device, pipes.step, COMPUTE_BINDINGS.step_particles, 0, {
+            _tbl_Particles: Particles,
+            _tbl_Bodies: Bodies,
+            _tbl_Director: Director,
+          }),
+          sky: createRenderBindGroup(device, pipes.sky, BINDINGS.vs_screen, BINDINGS.fs_sky, 0, { cam }),
+          body: createRenderBindGroup(device, pipes.body, BINDINGS.vs_body, BINDINGS.fs_solid, 0, solid),
+          site: createRenderBindGroup(device, pipes.site, BINDINGS.vs_site, BINDINGS.fs_solid, 0, solid),
+          bond: createRenderBindGroup(device, pipes.bond, BINDINGS.vs_bond, BINDINGS.fs_solid, 0, solid),
+          sheet: createRenderBindGroup(device, pipes.sheet, BINDINGS.vs_sheet, BINDINGS.fs_sheet, 0, {
+            cam,
+            bodies: Bodies,
+          }),
+          arc: createRenderBindGroup(device, pipes.arc, BINDINGS.vs_arc, BINDINGS.fs_arc, 0, { cam, bodies: Bodies }),
+          mote: createRenderBindGroup(device, pipes.mote, BINDINGS.vs_mote, BINDINGS.fs_mote, 0, {
+            cam,
+            parts: Particles,
+          }),
+        };
+
+        return {
+          pipes,
+          groups,
+          tables,
+          sphere,
+          ball,
+          look,
+          planet,
+          smp,
+          stepWorkgroups,
+          stepTune: stepTuned.info,
+          destroy: destroyOwned,
+        };
+      } catch (err) {
+        destroyOwned();
+        throw err;
+      }
     },
     createTargets: (width, height, { ctx: graphCtx }) => createTargets(graphCtx, width, height),
   });
 
-  const { pipes, groups, tables, sphere, ball, look, planet, smp } = graph.pipelines;
+  const { pipes, groups, tables, sphere, ball, look, planet, smp, stepWorkgroups, stepTune } = graph.pipelines;
   const timer = graph.timer;
   const director = prog.tables.Director;
   const lookData = new Float32Array(4);
@@ -284,7 +500,7 @@ export async function createCosmos(
       label: "particles",
       pipeline: pipes.step,
       bindGroups: [groups.step],
-      workgroups: [WORKGROUPS],
+      workgroups: [stepWorkgroups],
       timestampWrites: timer.passWrites(0),
     },
   ];
@@ -293,7 +509,7 @@ export async function createCosmos(
   {
     const encoder = device.createCommandEncoder({ label: "cosmos-init" });
     dispatchChainedCompute(encoder, [
-      { label: "init", pipeline: pipes.init, bindGroups: [groups.init], workgroups: [WORKGROUPS] },
+      { label: "init", pipeline: pipes.init, bindGroups: [groups.init], workgroups: [INIT_WORKGROUPS] },
     ]);
     for (const view of planet.views) {
       const pass = encoder.beginRenderPass({
@@ -466,5 +682,5 @@ export async function createCosmos(
     timer.poll();
   };
 
-  return { frame, resize, timer, dispose: graph.dispose };
+  return { frame, resize, timer, stepTune, dispose: graph.dispose };
 }

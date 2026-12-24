@@ -741,7 +741,7 @@ pub @compute(64) fn init_particles(i: u32, p: mut Particles) {
   p.ivz[i] = 0.0
 }
 
-pub @compute(64) fn step_particles(i: u32, p: mut Particles, b: Bodies, d: Director) {
+pub @tune(workgroup: [32, 64, 128, 256], items: [1, 2, 4], vec: [1]) @compute(64) fn step_particles(i: u32, p: mut Particles, b: Bodies, d: Director) {
   let dt = d.dt
   let t = d.time
   let seed = i * 16
