@@ -913,22 +913,25 @@ fn march_column(ray: vec3f, reach_to_ground: f32, pixel: vec2u, arc: CloudArc, d
     transmittance -= residual;
   }
   let alpha = 1.0 - transmittance;
-  if (!giant && cam.sun_visible > 0.0 && cam.height < layer.x && theta > 0.45) {
+  let shaft_fade = 1.0 - smoothstep(layer.x - 1.2, layer.x, cam.height);
+  if (!giant && cam.sun_visible > 0.0 && shaft_fade > 0.0 && theta > 0.45) {
     var shafts = 0.0;
     let centre = eye + ray * (0.5 * arc.start);
     let reach_sun = ray * (0.288675 * arc.start);
     for (var k = -1; k <= 1; k += 2) {
       shafts += 0.5 * cloud_shadow(centre + f32(k) * reach_sun, j);
     }
-    radiance += sunlit * (cam.sun_visible * pow(theta, 7.0) * 0.15 * shafts * smoothstep(0.0, 13.0, arc.start) * smoothstep(0.0, 1.2, segment));
+    radiance += sunlit * (cam.sun_visible * shaft_fade * pow(theta, 7.0) * 0.15 * shafts * smoothstep(0.0, 13.0, arc.start) * smoothstep(0.0, 1.2, segment));
   }
   let path = aerial_path(ray, distance_sum / max(alpha, 0.00001));
   let color = mix(radiance, cloud_twilight(radiance, up), orbit) * path.a + alpha * path.rgb;
   let incidence = abs(dot(normalize(eye + ray * arc.start), ray));
-  let above = smoothstep(layer.y - 5.5, layer.y + 2.5, cam.height);
+  let above = smoothstep(layer.y - 3.5, layer.y + 4.5, cam.height);
   let r_top = r + layer.y;
   let limb_edge = select(sqrt(max(0.0, 1.0 - (r * r) / (r_top * r_top))), 0.22, giant);
-  let grazing = mix(1.0, smoothstep(max(0.094, limb_edge * 0.96), max(0.4, limb_edge + 0.18), incidence), above);
+  // Keep horizon clouds rich just above the cloud tops; only tuck the outer
+  // atmospheric limb inside the planetary disc once climbing into orbit.
+  let grazing = mix(1.0, smoothstep(0.02, 0.18, incidence), above);
   let foot = 2.0 * (arc.start + 0.45 * min(arc.first, 39.0)) / (r * cam.focal * cam.view_h);
   let towers = (0.19 + 0.32 * worlds.eddy[j]) * (1.0 - smoothstep(0.004, 0.019, foot));
   let limb = smoothstep(limb_edge * 0.96, limb_edge + select(0.18, 0.22, giant), incidence);

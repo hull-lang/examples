@@ -1,6 +1,6 @@
 use "./arrival"
 
-// All recurrent state and live training data live beside the weights.
+// All recurrent state lives beside the packed arrival-glide weights.
 // Lane order is yaw rate, pitch rate, signed bank and speed bias.
 hull Pilot[1] {
   weights: [1152]f32
@@ -9,10 +9,6 @@ hull Pilot[1] {
   features: [16]f32
   filtered: [16]f32
   command: [4]f32
-  sample: [16]f32
-  target: [4]f32
-  recorded: i32
-  adapted: i32
 }
 
 fn pilot_clear() effects pure {
@@ -25,22 +21,16 @@ fn pilot_clear() effects pure {
 }
 
 fn pilot_reset() effects pure {
-  if Pilot.len == 0 or Pilot.adapted == 1 {
+  if Pilot.len == 0 {
     load_pilot()
   }
   pilot_clear()
-  Pilot.recorded = 0
-  Pilot.adapted = 0
   for i in 0..32 {
     Pilot.hidden[i] = 0.0
   }
   for i in 0..16 {
     Pilot.input[i] = 0.0
     Pilot.features[i] = 0.0
-    Pilot.sample[i] = 0.0
-  }
-  for i in 0..4 {
-    Pilot.target[i] = 0.0
   }
 }
 

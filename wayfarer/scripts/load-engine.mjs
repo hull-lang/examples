@@ -28,9 +28,8 @@ export async function buildEngine() {
         export { createWayfarer, loadScene, PATCH_CELLS, TILE_BYTES } from "${join(root, "src/engine.ts")}";
         export { CLOUD, detectIsMobile } from "${join(root, "src/graphics.ts")}";
         export { createFlightSound, soundDNA } from "${join(root, "src/audio.ts")}";
-        export { createScout } from "${join(root, "src/scout.ts")}";
         export { PARTICLES, STARS } from "${join(root, "src/compute.ts")}";
-        export { encodeAddress, readAddress, instruments, systemName, connectControls, projectSystemPips, pickChartNode, inspectChartNode } from "${join(root, "src/navigation.ts")}";
+        export { encodeAddress, encodePoseAddress, readAddress, readPoseAddress, applyResolvedAddress, resolveHomeSeed, pickHomeAddress, resolveInitialAddress, instruments, systemName, connectControls, projectSystemPips, pickChartNode, inspectChartNode } from "${join(root, "src/navigation.ts")}";
         export { ENTRY_BINDINGS as SCENE_BINDINGS } from "${join(root, "src/shaders/scene.wgsl")}";
         export { createProgramStreaming, HULL_LAYOUT, HULL_TUNE_SPACES } from "${join(root, "src/sim/main.hull")}?wasm";
         export { default as compute, ENTRY_BINDINGS, ENTRY_POINTS, TUNE_SPACES, GPU_TABLES } from "${join(root, "src/sim/main.hull")}?compute";

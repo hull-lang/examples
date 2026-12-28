@@ -173,7 +173,7 @@ export function createFramePasses(
         dispatchCoalescedCompute(encoder, oceanInit.slice(spectraReady, count), initSpectrum);
         spectraReady = count;
       }
-      const chain = shallows && submerged > 0 && p.shafts && group.shafts
+      const chain = shallows && submerged > 0
         ? [...oceanFftChain, { label: "water shafts", pipeline: p.shafts, bindGroups: [group.shafts], workgroups: [FFT_N / 8, FFT_N / 8] as const }]
         : caustics ? oceanFftChain : wind ? windChain : swellChain;
       dispatchCoalescedCompute(encoder, chain, oceanFftPass);
@@ -212,8 +212,8 @@ export function createFramePasses(
       sky.end();
       if (submerged < 1) filterReflection(encoder, skyMips);
     }
-    active.reflection = surface && ((height >= 36 && Boolean(p.elevation && group.elevation)) || (hasOcean && height < 9 && submerged < 1));
-    if (active.reflection && height >= 36 && p.elevation && group.elevation) {
+    active.reflection = surface && (height >= 36 || (hasOcean && height < 9 && submerged < 1));
+    if (active.reflection && height >= 36) {
       const elevation = encoder.beginRenderPass(mirrorPass);
       elevation.setPipeline(p.elevation);
       elevation.setBindGroup(0, group.elevation);
@@ -239,21 +239,19 @@ export function createFramePasses(
       pass.setPipeline(p.sky);
       pass.setBindGroup(0, group.sky);
       pass.draw(3);
-      if (cam.photo[0] === 0 && p.mapLink && group.mapLink) {
+      if (cam.photo[0] === 0) {
         pass.setPipeline(p.mapLink);
         pass.setBindGroup(0, group.mapLink);
         pass.draw(4, ChartNodes.len + 1);
       }
-      if (p.mapStar && group.mapStar) {
-        pass.setPipeline(p.mapStar);
-        pass.setBindGroup(0, group.mapStar);
-        pass.draw(4, ChartNodes.len + 93639 + 52111);
-      }
+      pass.setPipeline(p.mapStar);
+      pass.setBindGroup(0, group.mapStar);
+      pass.draw(4, ChartNodes.len + 93639 + 52111);
     } else {
       if (local && patchCount > 0) {
         // Match the endpoints of orbital_blend. No material switches
         // until its contribution reaches zero.
-        const ground = height >= 36 ? group.orbit : height > 12 ? (group.transition ?? group.surface) : group.surface;
+        const ground = height >= 36 ? group.orbit : height > 12 ? group.transition : group.surface;
         pass.setPipeline(ground.pipeline);
         pass.setBindGroup(0, ground.bind);
         pass.setIndexBuffer(patchMesh.buffer, "uint32");
@@ -280,42 +278,38 @@ export function createFramePasses(
         pass.setPipeline(p.corona);
         pass.setBindGroup(0, group.corona);
         pass.drawIndexed(photosphere.count, stellarCount);
-        if (p.prominence && group.prominence && (home >= 24 || height >= 40 || Bodies.climate[home] === 5)) {
+        if (home >= 24 || height >= 40 || Bodies.climate[home] === 5) {
           pass.setPipeline(p.prominence);
           pass.setBindGroup(0, group.prominence);
           pass.setIndexBuffer(arch.buffer, "uint32");
           pass.drawIndexed(arch.count, stellarCount * 96);
         }
-        if (stellarCount > 1 && Math.max(System.lobe_a[2] ?? 0, System.lobe_b[2] ?? 0) > 1 && p.stream && group.stream) {
+        if (stellarCount > 1 && Math.max(System.lobe_a[2] ?? 0, System.lobe_b[2] ?? 0) > 1) {
           pass.setPipeline(p.stream);
           pass.setBindGroup(0, group.stream);
           pass.draw(258);
         }
         if (System.spectral[0] === 9 || (stellarCount === 2 && System.spectral2[0] === 9)) {
-          if (p.disk && group.disk) {
-            pass.setPipeline(p.disk);
-            pass.setBindGroup(0, group.disk);
-            pass.draw(4, 4);
-          }
-          if (p.jet && group.jet) {
-            pass.setPipeline(p.jet);
-            pass.setBindGroup(0, group.jet);
-            pass.draw(66, stellarCount * 2);
-          }
+          pass.setPipeline(p.disk);
+          pass.setBindGroup(0, group.disk);
+          pass.draw(4, 4);
+          pass.setPipeline(p.jet);
+          pass.setBindGroup(0, group.jet);
+          pass.draw(66, stellarCount * 2);
         }
         // The cloud composite depth-tests the actual ray entry against
         // each ring fragment, including rings behind the far horizon.
-        if (ringed && p.ring && group.ring) {
+        if (ringed) {
           pass.setPipeline(p.ring);
           pass.setBindGroup(0, group.ring);
           pass.draw(4, System.planet_count[0]);
         }
-        if (orbitalShell && p.cloudShell && group.cloudShell) {
+        if (orbitalShell) {
           pass.setPipeline(p.cloudShell);
           pass.setBindGroup(0, group.cloudShell);
           pass.draw(3);
         }
-        if (local && height > 6 && (Bodies.density[home] ?? 0) > 0.01 && p.mist && group.mist) {
+        if (local && height > 6 && (Bodies.density[home] ?? 0) > 0.01) {
           // Mist is visible only within the ring plane and near its radial band.
           const radius = Bodies.radius[home] ?? 0;
           const planeDistance = Math.abs(
@@ -338,22 +332,18 @@ export function createFramePasses(
         if (submerged < 1) {
           const seaIdx = hasOcean ? Number(rainOrBloom) : 2;
           const sea = group.sea[seaIdx] ?? group.sea[0];
-          if (sea) {
-            pass.setPipeline(p.seaDepth);
-            pass.setBindGroup(0, group.seaDepth);
-            pass.drawIndexedIndirect(tile_draws, 40);
-            pass.setPipeline(sea.pipeline);
-            pass.setBindGroup(0, sea.bind);
-            pass.drawIndexedIndirect(tile_draws, 40);
-          }
+          pass.setPipeline(p.seaDepth);
+          pass.setBindGroup(0, group.seaDepth);
+          pass.drawIndexedIndirect(tile_draws, 40);
+          pass.setPipeline(sea.pipeline);
+          pass.setBindGroup(0, sea.bind);
+          pass.drawIndexedIndirect(tile_draws, 40);
         }
         if (submerged > 0) {
-          const window = group.window[Number(submerged === 1)];
-          if (window) {
-            pass.setPipeline(window.pipeline);
-            pass.setBindGroup(0, window.bind);
-            pass.drawIndexedIndirect(tile_draws, 40);
-          }
+          const window = group.window[Number(submerged === 1)] ?? group.window[0];
+          pass.setPipeline(window.pipeline);
+          pass.setBindGroup(0, window.bind);
+          pass.drawIndexedIndirect(tile_draws, 40);
         }
       }
       if (hasVolume) {
@@ -412,12 +402,12 @@ export function createFramePasses(
         pass.setBindGroup(0, overlay.bind);
         pass.draw(3);
       }
-      if ((cam.heat[0] ?? 0) > 0.001 && p.slip && group.slip) {
+      if ((cam.heat[0] ?? 0) > 0.001) {
         pass.setPipeline(p.slip);
         pass.setBindGroup(0, group.slip);
         pass.draw(3);
       }
-      if (particles > 0 && p.particle && group.particle) {
+      if (particles > 0) {
         pass.setPipeline(p.particle);
         pass.setBindGroup(0, group.particle);
         pass.draw(4, particles);

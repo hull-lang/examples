@@ -225,13 +225,13 @@ fn slew(x: f32, y: f32, z: f32, gain: f32) effects pure {
   ortho_frame(fx * co + dx * si, fy * co + dy * si, fz * co + dz * si, ux, uy, uz)
 }
 
-fn cruise_step(dt: f32, speed: f32, side: f32, boost: f32) effects pure {
+fn cruise_step(dt: f32, speed: f32, side: f32, up_v: f32, boost: f32) effects pure {
   let p = clamp(Flight.home, 0, 26)
   let r = Bodies.radius[p] + Flight.height
   let mut vx = Flight.forward.x
   let mut vy = Flight.forward.y
   let mut vz = Flight.forward.z
-  if Flight.lock_slot >= 0 and boost > 0.0 and Helm.strafe == 0.0 {
+  if Flight.lock_slot >= 0 and boost > 0.0 and Helm.strafe == 0.0 and Helm.lift == 0.0 {
     let steering = abs(Helm.pan) + abs(Helm.tilt)
     let gain = boost * (1.0 - smoothstep(0.0, 0.003, steering))
     vx = mix(vx, Flight.lock_dir.x, gain)
@@ -281,10 +281,10 @@ fn cruise_step(dt: f32, speed: f32, side: f32, boost: f32) effects pure {
   // An adjacent star is at least 0.07 cells beyond its boundary.
   // A long tick must not skip its approach, or the nearest local well.
   let path = min(0.24 * Flight.height, 0.06 * sector_span(1))
-  let step = min(dt, path / max(0.001, sqrt(speed * speed + side * side)))
-  let dx_km = step * (vx * speed + Flight.right.x * side)
-  let dy_km = step * (vy * speed + Flight.right.y * side)
-  let dz_km = step * (vz * speed + Flight.right.z * side)
+  let step = min(dt, path / max(0.001, sqrt(speed * speed + side * side + up_v * up_v)))
+  let dx_km = step * (vx * speed + Flight.right.x * side + Flight.up.x * up_v)
+  let dy_km = step * (vy * speed + Flight.right.y * side + Flight.up.y * up_v)
+  let dz_km = step * (vz * speed + Flight.right.z * side + Flight.up.z * up_v)
   let inward = -(dx_km * Flight.normal.x + dy_km * Flight.normal.y + dz_km * Flight.normal.z)
   let lift = select(0.0, max(0.0, inward - (Flight.height - 0.06 * Bodies.radius[p])), p >= 24)
   let x = Flight.normal.x * (r + lift) + dx_km
@@ -306,9 +306,9 @@ fn cruise_step(dt: f32, speed: f32, side: f32, boost: f32) effects pure {
   }
   // Change floating origin, keeping the world point, steering basis,
   // throttle, time and velocity. No guided jump or arrival camera.
-  Flight.velocity.x = vx * speed + Flight.right.x * side
-  Flight.velocity.y = vy * speed + Flight.right.y * side
-  Flight.velocity.z = vz * speed + Flight.right.z * side
+  Flight.velocity.x = vx * speed + Flight.right.x * side + Flight.up.x * up_v
+  Flight.velocity.y = vy * speed + Flight.right.y * side + Flight.up.y * up_v
+  Flight.velocity.z = vz * speed + Flight.right.z * side + Flight.up.z * up_v
   // A local slot in the new sector names a different body.
   if Flight.sight != Sight.Scan {
     release_sight()

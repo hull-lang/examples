@@ -19,7 +19,16 @@
   font-synthesis: none;
   -webkit-font-smoothing: antialiased;
 }
-* { box-sizing: border-box; }
+* {
+  box-sizing: border-box;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+html, body {
+  overscroll-behavior: none;
+  touch-action: none;
+}
 body, h1, h2, p { margin: 0; }
 main, canvas, .hud {
   position: fixed;
@@ -27,6 +36,7 @@ main, canvas, .hud {
   width: 100%;
   height: 100%;
   overflow: hidden;
+  -webkit-user-drag: none;
 }
 canvas { cursor: grab; touch-action: none; outline: none; }
 canvas:active { cursor: grabbing; }
@@ -105,6 +115,7 @@ h1, h2, .map-sub, .planet-meta {
   white-space: nowrap;
   text-shadow: var(--shadow);
   opacity: var(--visibility);
+  will-change: transform;
 }
 .system-pip::before {
   content: "";
@@ -175,38 +186,40 @@ nav .icon { width: 30px; padding: 0; }
 nav kbd { opacity: 0.45; }
 nav button[aria-pressed=true], nav button[aria-expanded=true] { color: var(--mint); background: rgba(255, 255, 255, 0.09); }
 
-/* Mobile touch controls */
+/* Mobile touch controls — compact, translucent, zero long-press selection */
 .touch-stick {
   position: absolute;
   left: var(--left);
   bottom: var(--foot);
-  width: 116px;
-  height: 116px;
+  width: 86px;
+  height: 86px;
   border-radius: 50%;
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  background: radial-gradient(circle, rgba(255, 255, 255, 0.04) 0%, rgba(6, 12, 20, 0.68) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(6, 12, 20, 0.24);
   display: flex;
   align-items: center;
   justify-content: center;
   pointer-events: auto;
   touch-action: none;
-  transition: border-color 140ms ease;
+  opacity: 0.42;
+  transition: opacity 160ms ease, border-color 140ms ease, background 140ms ease;
 }
 .touch-stick[data-active=true] {
-  border-color: rgba(161, 249, 238, 0.55);
+  opacity: 0.94;
+  border-color: rgba(161, 249, 238, 0.5);
+  background: rgba(6, 12, 20, 0.44);
 }
 .touch-knob {
-  width: 44px;
-  height: 44px;
+  width: 28px;
+  height: 28px;
   border-radius: 50%;
-  border: 1px solid rgba(255, 255, 255, 0.34);
-  background: rgba(243, 252, 255, 0.18);
-  box-shadow: 0 2px 10px rgba(2, 8, 20, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(243, 252, 255, 0.16);
   pointer-events: none;
 }
 .touch-stick[data-active=true] .touch-knob {
   border-color: var(--mint);
-  background: rgba(161, 249, 238, 0.28);
+  background: rgba(161, 249, 238, 0.3);
 }
 .touch-actions {
   position: absolute;
@@ -215,24 +228,36 @@ nav button[aria-pressed=true], nav button[aria-expanded=true] { color: var(--min
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 10px;
-}
-.touch-row {
-  display: flex;
   gap: 8px;
 }
-.touch-map, .touch-scan, .touch-cruise {
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  background: rgba(6, 12, 20, 0.72);
-  font-size: 12px;
+.touch-tools, .touch-row {
+  display: flex;
+  gap: 7px;
+}
+.touch-icon, .touch-map, .touch-scan, .touch-cruise {
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(6, 12, 20, 0.48);
+  font-size: 11px;
   font-weight: 500;
   touch-action: none;
   transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
 }
+.touch-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  opacity: 0.78;
+}
+.touch-icon:active {
+  opacity: 1;
+  color: var(--mint);
+  border-color: var(--mint);
+  background: rgba(161, 249, 238, 0.18);
+}
 .touch-map, .touch-scan {
-  height: 40px;
-  padding: 0 14px;
-  border-radius: 20px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 18px;
 }
 .touch-scan:active {
   color: var(--mint);
@@ -240,18 +265,18 @@ nav button[aria-pressed=true], nav button[aria-expanded=true] { color: var(--min
   background: rgba(161, 249, 238, 0.2);
 }
 .touch-cruise {
-  width: 72px;
-  height: 72px;
+  width: 64px;
+  height: 64px;
   border-radius: 50%;
   flex-direction: column;
-  gap: 3px;
-  font-size: 11px;
+  gap: 2px;
+  font-size: 10px;
   letter-spacing: 0.04em;
 }
 .touch-cruise[aria-pressed=true] {
   color: var(--mint);
   border-color: var(--mint);
-  background: rgba(161, 249, 238, 0.2);
+  background: rgba(161, 249, 238, 0.22);
 }
 /* Keep micro-telemetry clear of touch pads. */
 .hud:has(.touch-stick) .telemetry {
@@ -340,22 +365,152 @@ h2 { font-size: 14px; line-height: 20px; font-weight: 550; }
 }
 
 /* Photo mode */
-.restore {
+.photo-bar {
   position: absolute;
   right: var(--right);
   bottom: var(--foot);
-  height: 28px;
-  font-size: 11px;
-  text-shadow: var(--shadow);
+  display: flex;
+  align-items: center;
+  gap: 10px;
   opacity: 0;
   transition: opacity 220ms ease;
 }
-.restore.shown { opacity: 0.6; }
-/* The pointer always moves on the map, so only the corner itself reveals it. */
-.chart .restore { opacity: 0; }
-.restore:hover, .chart .restore:hover, .restore:focus-visible, .chart .restore:focus-visible { opacity: 0.6; }
+.photo-bar.shown, .photo-bar:hover, .photo-bar:has(:focus-visible) { opacity: 0.72; }
+.chart .photo-bar { opacity: 0; }
+.chart .photo-bar:hover, .chart .photo-bar:has(:focus-visible) { opacity: 0.72; }
+.photo-shot {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: var(--hairline);
+  background: rgba(6, 12, 20, 0.56);
+  touch-action: none;
+}
+.photo-shot:hover, .photo-shot:active {
+  color: var(--mint);
+  border-color: rgba(161, 249, 238, 0.5);
+}
+.restore {
+  height: 28px;
+  font-size: 11px;
+  text-shadow: var(--shadow);
+}
 main:has(.photo) canvas { cursor: none; }
-main:has(.restore.shown) canvas { cursor: grab; }
+main:has(.photo-bar.shown) canvas { cursor: grab; }
+
+/* Share modal */
+.share-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: max(16px, var(--top)) max(16px, var(--right)) max(16px, var(--foot)) max(16px, var(--left));
+  background: rgba(3, 7, 13, 0.72);
+  backdrop-filter: blur(12px);
+}
+.share-modal {
+  position: relative;
+  width: min(560px, 100%);
+  max-height: 100%;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border: var(--hairline);
+  border-radius: 16px;
+  background: rgba(8, 14, 24, 0.92);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+}
+.share-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding-right: 34px;
+}
+.share-sub {
+  font: 11px/16px var(--mono);
+  opacity: 0.6;
+  margin-top: 2px;
+}
+.share-preview {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 10px;
+  overflow: hidden;
+  border: var(--hairline);
+  background: #04080f;
+}
+.share-preview img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.share-downloads {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.share-dl {
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 6px;
+  border-radius: 10px;
+  border: var(--hairline);
+  background: rgba(255, 255, 255, 0.04);
+  font-size: 12px;
+  font-weight: 550;
+  transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
+}
+.share-dl small {
+  font: 10px/13px var(--mono);
+  opacity: 0.62;
+  font-weight: 400;
+}
+.share-dl:hover, .share-dl:active {
+  color: var(--mint);
+  border-color: rgba(161, 249, 238, 0.45);
+  background: rgba(161, 249, 238, 0.1);
+}
+.share-link-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 6px 6px 12px;
+  border: var(--hairline);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.03);
+}
+.share-url {
+  flex: 1;
+  min-width: 0;
+  font: 11px/16px var(--mono);
+  opacity: 0.72;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.share-copy {
+  flex: none;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 8px;
+  background: rgba(161, 249, 238, 0.14);
+  border: 1px solid rgba(161, 249, 238, 0.32);
+  color: var(--mint);
+  font-size: 12px;
+  font-weight: 550;
+}
+.share-copy:hover, .share-copy:active {
+  background: rgba(161, 249, 238, 0.24);
+}
+@media (max-width: 520px) {
+  .share-downloads { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 
 .start {
   inset: 0;

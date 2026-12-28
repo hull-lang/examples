@@ -116,9 +116,12 @@ export async function pipelines(
   ): Promise<{ [K in keyof T]: Awaited<ReturnType<T[K]>> }> => {
     const n = thunks.length;
     if (!detectIsMobile() || n <= 8) {
-      const res = await Promise.all(thunks.map((fn) => fn()));
+      let done = 0;
+      const res = await Promise.all(thunks.map((fn) => fn().then((v) => {
+        progress?.(++done, n);
+        return v;
+      })));
       abort?.throwIfAborted();
-      progress?.(n, n);
       return res as { [K in keyof T]: Awaited<ReturnType<T[K]>> };
     }
     const groups = Math.max(1, Math.ceil(n / 8));
@@ -162,22 +165,36 @@ export async function pipelines(
     }
     return out as { [K in keyof T]: Awaited<ReturnType<T[K]>> };
   };
-  // chunked to 6–7 pipelines per batch on mobile to avoid Metal driver OOM).
+  // Compile every scene, ring, ocean, underwater, star, particle and map
+  // pipeline before the loading overlay clears so nothing pops in after load.
+  // Only the three unused weather cloud-mode variants warm in the background.
   const [
-    surface, orbit, transmittance, multiple, skyView, aerial, materialsBake, materialsFilter,
-    seaDepth, sea0, mirror, mirrorSky, waterSky,
-    body, photosphere, corona, sky, star, cloudShell,
+    surface, transition, orbit, elevation, transmittance, multiple, skyView, aerial, materialsBake, materialsFilter,
+    seaDepth, sea0, sea1, lava, win0, win1, shafts, mirror, mirrorSky, waterSky,
+    body, photosphere, corona, prominence, stream, disk, jet, sky, star, ring, mist, cloudShell, slip, particle,
+    mapStar, mapLink,
     march0, temporal0, cloud0,
     shadow, mirrorMip, bright, blur, halo, final,
     cells, filterCells, terrain, cull, horizons,
     fftSeed, fftEvolve, fftHoriz, fftVert, fftSurface, fftLight, wisps,
   ] = await runBatched([
-    () => ground(0), () => render(S.vs_ground, S.fs_orbit_ground, "triangle-list"),
+    () => ground(0), () => ground(1), () => render(S.vs_ground, S.fs_orbit_ground, "triangle-list"),
+    () => device.createRenderPipelineAsync({
+      label: S.fs_elevation, layout: "auto",
+      vertex: { module: scene, entryPoint: S.vs_ground },
+      fragment: { module: scene, entryPoint: S.fs_elevation, targets: [{ format: "rgba16float" }] },
+      depthStencil: { format: DEPTH, depthCompare: "greater", depthWriteEnabled: true },
+    }),
     () => kernel(A.bake_transmittance, atmosphere), () => kernel(A.bake_multiple, atmosphere),
     () => kernel(A.sky_view, atmosphere), () => kernel(A.aerial_volume, atmosphere),
     () => kernel(M.bake_materials, materials), () => kernel(M.filter_materials, materials),
     () => render(S.vs_sea_depth, S.fs_sea_depth, "triangle-list"),
     () => render(S.vs_sea, S.fs_sea, "triangle-list", over, "equal", "none", false, { sea_material: 0 }),
+    () => render(S.vs_sea, S.fs_sea, "triangle-list", over, "equal", "none", false, { sea_material: 1 }),
+    () => render(S.vs_sea, S.fs_lava, "triangle-list", over, "equal", "none", false),
+    () => render(S.vs_sea, S.fs_window, "triangle-list", over, "greater-equal", "none", false),
+    () => render(S.vs_sea, S.fs_window, "triangle-list"),
+    () => kernel(S.trace_shafts, scene),
     () => device.createRenderPipelineAsync({
       label: S.fs_reflect,
       layout: "auto",
@@ -196,9 +213,19 @@ export async function pipelines(
     () => render(S.vs_body, S.fs_body, "triangle-list", undefined, "greater", "back"),
     () => render(S.vs_star_body, S.fs_star_body, "triangle-list", undefined, "greater", "back"),
     () => render(S.vs_corona, S.fs_corona, "triangle-list", add, "greater-equal", "back"),
+    () => render(S.vs_prominence, S.fs_prominence, "triangle-list", add, "greater-equal"),
+    () => render(S.vs_stream, S.fs_stream, "triangle-strip", add, "greater-equal"),
+    () => render(S.vs_disk, S.fs_disk, "triangle-strip", add, "greater-equal"),
+    () => render(S.vs_star_jet, S.fs_star_jet, "triangle-strip", add, "greater-equal"),
     () => render(S.vs_screen, S.fs_sky, "triangle-list", undefined, "greater-equal"),
     () => render(S.vs_star, S.fs_flare, "triangle-strip", add),
+    () => render(S.vs_ring, S.fs_ring, "triangle-strip", over),
+    () => render(S.vs_screen, S.fs_ring_mist, "triangle-list", over),
     () => render(S.vs_screen, S.fs_cloud_shell, "triangle-list", over),
+    () => render(S.vs_screen, S.fs_slip, "triangle-list", over, "always"),
+    () => render(S.vs_particle, S.fs_flare, "triangle-strip", add),
+    () => render(S.vs_map_star, S.fs_map_star, "triangle-strip", add, "always", "none", false),
+    () => render(S.vs_map_link, S.fs_map_link, "triangle-strip", add, "always", "none", false),
     () => volumeOne(marchEntry, initialCloud), () => volumeOne(historyEntry, initialCloud), () => cloudOne(initialCloud),
     () => device.createRenderPipelineAsync({
       label: S.vs_shadow,
@@ -233,59 +260,23 @@ export async function pipelines(
   march[initialCloud] = march0;
   temporal[initialCloud] = temporal0;
   cloud[initialCloud] = cloud0;
-  const sea: (GPURenderPipeline | undefined)[] = [sea0, undefined, undefined];
-  const window: (GPURenderPipeline | undefined)[] = [undefined, undefined];
+  const sea = [sea0, sea1, lava] as const;
+  const window = [win0, win1] as const;
 
   const state = {
     samples, initialCloud, marchEntry, cloudEntry, historyEntry,
-    surface, orbit, transmittance, multiple, skyView, aerial, materialsBake,
-    seaDepth, sea, window, mirror, mirrorSky, waterSky,
-    body, photosphere, corona, sky, star, cloudShell, march, temporal, cloud,
+    surface, transition, orbit, elevation, transmittance, multiple, skyView, aerial, materialsBake,
+    seaDepth, sea, window, shafts, mirror, mirrorSky, waterSky,
+    body, photosphere, corona, prominence, stream, disk, jet, sky, star, ring, mist, cloudShell, slip, particle,
+    mapStar, mapLink, march, temporal, cloud,
     shadow, materialsFilter, mirrorMip, bright, blur, halo, final, cells, filterCells, terrain, cull, horizons,
     fftSeed, fftEvolve, fftHoriz, fftVert, fftSurface, fftLight, wisps,
-    transition: undefined as GPURenderPipeline | undefined,
-    elevation: undefined as GPURenderPipeline | undefined,
-    prominence: undefined as GPURenderPipeline | undefined,
-    stream: undefined as GPURenderPipeline | undefined,
-    disk: undefined as GPURenderPipeline | undefined,
-    jet: undefined as GPURenderPipeline | undefined,
-    ring: undefined as GPURenderPipeline | undefined,
-    mist: undefined as GPURenderPipeline | undefined,
-    slip: undefined as GPURenderPipeline | undefined,
-    particle: undefined as GPURenderPipeline | undefined,
-    mapStar: undefined as GPURenderPipeline | undefined,
-    mapLink: undefined as GPURenderPipeline | undefined,
-    shafts: undefined as GPUComputePipeline | undefined,
     compileDeferred: async (abort?: AbortSignal) => {
       const otherClouds = Object.values(CLOUD).filter((m) => m !== initialCloud);
       const [m0, m1, m2] = otherClouds;
       const [
-        transition, elevation, sea1, lava, win0, win1, shafts,
-        prominence, stream, disk, jet, ring, mist, slip, particle, mapStar, mapLink,
         marchA, marchB, marchC, tempA, tempB, tempC, cloudA, cloudB, cloudC,
       ] = await runPaced([
-        () => ground(1),
-        () => device.createRenderPipelineAsync({
-          label: S.fs_elevation, layout: "auto",
-          vertex: { module: scene, entryPoint: S.vs_ground },
-          fragment: { module: scene, entryPoint: S.fs_elevation, targets: [{ format: "rgba16float" }] },
-          depthStencil: { format: DEPTH, depthCompare: "greater", depthWriteEnabled: true },
-        }),
-        () => render(S.vs_sea, S.fs_sea, "triangle-list", over, "equal", "none", false, { sea_material: 1 }),
-        () => render(S.vs_sea, S.fs_lava, "triangle-list", over, "equal", "none", false),
-        () => render(S.vs_sea, S.fs_window, "triangle-list", over, "greater-equal", "none", false),
-        () => render(S.vs_sea, S.fs_window, "triangle-list"),
-        () => kernel(S.trace_shafts, scene),
-        () => render(S.vs_prominence, S.fs_prominence, "triangle-list", add, "greater-equal"),
-        () => render(S.vs_stream, S.fs_stream, "triangle-strip", add, "greater-equal"),
-        () => render(S.vs_disk, S.fs_disk, "triangle-strip", add, "greater-equal"),
-        () => render(S.vs_star_jet, S.fs_star_jet, "triangle-strip", add, "greater-equal"),
-        () => render(S.vs_ring, S.fs_ring, "triangle-strip", over),
-        () => render(S.vs_screen, S.fs_ring_mist, "triangle-list", over),
-        () => render(S.vs_screen, S.fs_slip, "triangle-list", over, "always"),
-        () => render(S.vs_particle, S.fs_flare, "triangle-strip", add),
-        () => render(S.vs_map_star, S.fs_map_star, "triangle-strip", add, "always", "none", false),
-        () => render(S.vs_map_link, S.fs_map_link, "triangle-strip", add, "always", "none", false),
         () => volumeOne(marchEntry, m0 ?? 0), () => volumeOne(marchEntry, m1 ?? 1), () => volumeOne(marchEntry, m2 ?? 2),
         () => volumeOne(historyEntry, m0 ?? 0), () => volumeOne(historyEntry, m1 ?? 1), () => volumeOne(historyEntry, m2 ?? 2),
         () => cloudOne(m0 ?? 0), () => cloudOne(m1 ?? 1), () => cloudOne(m2 ?? 2),
@@ -293,23 +284,6 @@ export async function pipelines(
       const moreMarch = [marchA, marchB, marchC];
       const moreTemporal = [tempA, tempB, tempC];
       const moreCloud = [cloudA, cloudB, cloudC];
-      state.transition = transition;
-      state.elevation = elevation;
-      sea[1] = sea1;
-      sea[2] = lava;
-      window[0] = win0;
-      window[1] = win1;
-      state.shafts = shafts;
-      state.prominence = prominence;
-      state.stream = stream;
-      state.disk = disk;
-      state.jet = jet;
-      state.ring = ring;
-      state.mist = mist;
-      state.slip = slip;
-      state.particle = particle;
-      state.mapStar = mapStar;
-      state.mapLink = mapLink;
       otherClouds.forEach((m, idx) => {
         march[m] = moreMarch[idx];
         temporal[m] = moreTemporal[idx];

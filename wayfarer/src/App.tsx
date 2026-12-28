@@ -1,4 +1,4 @@
-import { createFixedStepLoop, createGpuContext } from "@hull-lang/sdk";
+import { createGpuContext } from "@hull-lang/sdk";
 import { createHullStage } from "@hull-lang/sdk/solid";
 import { createSignal, For, onCleanup, Show } from "solid-js";
 import { createWayfarerAudio } from "./audio";
@@ -6,10 +6,13 @@ import { HULL_VERSION } from "./compute";
 import { createWayfarer } from "./engine";
 import { detectIsMobile } from "./graphics";
 import {
+  applyResolvedAddress,
   connectControls,
+  encodePoseAddress,
   inspectChartNode,
   instruments,
   projectSystemPips,
+  resolveInitialAddress,
   sectorSignature,
   type SectorPreview,
 } from "./navigation";
@@ -17,14 +20,15 @@ import { createProgramStreaming, type HullProgram } from "./sim/main.hull?wasm";
 
 const flightShortcuts = [
   ["Steer 360°", "Drag / Click"],
-  ["Move & strafe", "W A S D"],
+  ["Forward / strafe", "W A D"],
+  ["Brake to stop", "S"],
+  ["Move up / down", "Space / Ctrl"],
   ["Boost", "Shift"],
-  ["Brake", "Space"],
   ["Lock target", "Click / Tab"],
   ["Scan system", "C"],
   ["Galaxy Map", "M"],
+  ["Take photo", "P"],
   ["Photo mode", "H"],
-  ["Reset to origin", "R"],
 ];
 
 const mapShortcuts = [
@@ -33,13 +37,22 @@ const mapShortcuts = [
   ["Zoom", "Scroll / Pinch"],
   ["Move", "W A S D"],
   ["Inspect / warp", "Click / Double-click"],
+  ["Take photo", "P"],
   ["Close map", "M / Esc"],
 ];
 
 const isNarrow = () => window.innerWidth <= 640;
 const detectTouch = () =>
   Boolean(window.matchMedia?.("(pointer: coarse)")?.matches) || (navigator.maxTouchPoints ?? 0) > 0;
-const STICK_RADIUS = 38;
+const STICK_RADIUS = 28;
+
+const ICON_CAMERA = "M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2zM12 17a4 4 0 1 0 0-8 4 4 0 0 0 0 8z";
+const ICON_SHARE = "M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8M16 6l-4-4-4 4M12 2v13";
+const ICON_EYE_OFF = "M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19M1 1l22 22";
+const ICON_MAP = "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20ZM2 12h20M12 2a15 15 0 0 1 0 20M12 2a15 15 0 0 0 0 20";
+const ICON_SCAN = "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 4a6 6 0 1 0 0 12 6 6 0 0 0 0-12Zm0 4a2 2 0 1 0 0 4 2 2 0 0 0 0-4Z";
+const ICON_MUTE = "M11 5 6 9H2v6h4l5 4V5Zm11 4-6 6m0-6 6 6";
+const ICON_SOUND = "M11 5 6 9H2v6h4l5 4V5Zm4.5 3.5a5 5 0 0 1 0 7m3-10a9 9 0 0 1 0 13";
 
 function Icon(props: { path: string }) {
   return (
@@ -73,6 +86,16 @@ export function App() {
   const [cruising, setCruising] = createSignal(false);
   const [loadProgress, setLoadProgress] = createSignal(0.05);
   const [loadPhase, setLoadPhase] = createSignal("Initializing WebGPU");
+  interface ShareState {
+    url: string;
+    name: string;
+    previewUrl: string;
+    blob: Blob;
+    width: number;
+    height: number;
+    copied: boolean;
+  }
+  const [shareModal, setShareModal] = createSignal<ShareState | undefined>();
   let stickPointerId: number | undefined;
   let narrow = isNarrow();
   const [folded, setFolded] = createSignal(narrow);
@@ -140,6 +163,145 @@ export function App() {
   let canvasW = 0;
   let canvasH = 0;
   let hadPips = false;
+  let captureMode: "none" | "download" | "share" = "none";
+
+  function triggerDownload(blob: Blob, suffix: string) {
+    const label = (shareModal()?.name ?? hud()?.name ?? "wayfarer")
+      .toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `wayfarer-${label || "view"}${suffix}.png`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function saveCanvasBlob(blob: Blob | null) {
+    if (!blob) {
+      notify("Could not capture screenshot");
+      return;
+    }
+    triggerDownload(blob, "");
+    if (!photo()) notify("Screenshot saved");
+  }
+
+  function closeShare() {
+    const prev = shareModal();
+    if (prev) URL.revokeObjectURL(prev.previewUrl);
+    setShareModal(undefined);
+  }
+
+  function openShareWithBlob(blob: Blob | null) {
+    if (!blob || !activeProg || !canvasEl) {
+      notify("Could not capture view");
+      return;
+    }
+    const prev = shareModal();
+    if (prev) URL.revokeObjectURL(prev.previewUrl);
+    const previewUrl = URL.createObjectURL(blob);
+    const url = location.origin + location.pathname + encodePoseAddress(activeProg);
+    setHelp(false);
+    clearTouch();
+    if (document.pointerLockElement === canvasEl) document.exitPointerLock();
+    setShareModal({
+      url,
+      name: hud()?.name ?? "Wayfarer",
+      previewUrl,
+      blob,
+      width: canvasEl.width || canvasEl.clientWidth || 1920,
+      height: canvasEl.height || canvasEl.clientHeight || 1080,
+      copied: false,
+    });
+  }
+
+  async function downloadResolution(targetW: number, targetH: number, label: string) {
+    const s = shareModal();
+    if (!s) return;
+    if (targetW === s.width && targetH === s.height) {
+      triggerDownload(s.blob, `-${targetW}x${targetH}`);
+      notify(`Saved ${label}`);
+      return;
+    }
+    try {
+      const img = new Image();
+      img.src = s.previewUrl;
+      await img.decode();
+      const out = document.createElement("canvas");
+      out.width = targetW;
+      out.height = targetH;
+      const g = out.getContext("2d");
+      if (!g) {
+        triggerDownload(s.blob, "");
+        return;
+      }
+      g.imageSmoothingEnabled = true;
+      g.imageSmoothingQuality = "high";
+      const srcAspect = img.naturalWidth / Math.max(1, img.naturalHeight);
+      const dstAspect = targetW / targetH;
+      let sx = 0, sy = 0, sw = img.naturalWidth, sh = img.naturalHeight;
+      if (srcAspect > dstAspect) {
+        sw = Math.round(img.naturalHeight * dstAspect);
+        sx = Math.round((img.naturalWidth - sw) * 0.5);
+      } else {
+        sh = Math.round(img.naturalWidth / dstAspect);
+        sy = Math.round((img.naturalHeight - sh) * 0.5);
+      }
+      g.drawImage(img, sx, sy, sw, sh, 0, 0, targetW, targetH);
+      out.toBlob((resized) => {
+        if (resized) {
+          triggerDownload(resized, `-${targetW}x${targetH}`);
+          notify(`Saved ${label}`);
+        } else {
+          triggerDownload(s.blob, "");
+        }
+      }, "image/png");
+    } catch {
+      triggerDownload(s.blob, "");
+    }
+  }
+
+  async function copyShareUrl() {
+    const s = shareModal();
+    if (!s) return;
+    try {
+      await navigator.clipboard.writeText(s.url);
+      setShareModal({ ...s, copied: true });
+      notify("Exact location & view copied");
+    } catch {
+      notify("Clipboard unavailable");
+    }
+  }
+
+  async function nativeShareUrl() {
+    const s = shareModal();
+    if (!s || typeof navigator.share !== "function") return;
+    try {
+      await navigator.share({ title: `Wayfarer · ${s.name}`, url: s.url });
+    } catch {
+      // Ignore user cancel.
+    }
+  }
+
+  function requestScreenshot() {
+    if (!activeProg || !canvasEl) return;
+    if (shareModal()) {
+      const s = shareModal();
+      if (s) triggerDownload(s.blob, "");
+      return;
+    }
+    captureMode = "download";
+  }
+
+  function openShareModal() {
+    if (!activeProg || !canvasEl) return;
+    if (shareModal()) {
+      closeShare();
+      return;
+    }
+    captureMode = "share";
+  }
 
   function syncPips() {
     if (!activeProg || !canvasEl) return;
@@ -159,8 +321,21 @@ export function App() {
   }
 
   function onPhotoKey(ev: KeyboardEvent) {
-    if (ev.code !== "KeyH" || ev.ctrlKey || ev.altKey || ev.metaKey || ev.repeat) return;
+    if (ev.ctrlKey || ev.altKey || ev.metaKey || ev.repeat) return;
+    if (shareModal()) {
+      if (ev.code === "Escape") {
+        ev.preventDefault();
+        closeShare();
+      }
+      return;
+    }
     if (ev.target instanceof HTMLInputElement || !activeProg) return;
+    if (ev.code === "KeyP") {
+      ev.preventDefault();
+      requestScreenshot();
+      return;
+    }
+    if (ev.code !== "KeyH") return;
     setHelp(false);
     setRestoreHint(false);
     setPhoto(!photo());
@@ -199,6 +374,7 @@ export function App() {
     window.removeEventListener("mousemove", onPhotoMouse);
     window.clearTimeout(timer);
     window.clearTimeout(hintTimer);
+    closeShare();
     audio.dispose();
   });
 
@@ -255,6 +431,8 @@ export function App() {
         setLoadProgress(0.12);
         setLoadPhase("Seeding universe");
         prog.actions.reset();
+        const initial = resolveInitialAddress(prog, location.search);
+        applyResolvedAddress(prog, initial.address, initial.pose);
         prog.tables.Flight.photo[0] = Number(photo());
         const flight = await createWayfarer(ctx, prog, signal, (progress, phase) => {
           setLoadProgress(progress);
@@ -272,6 +450,7 @@ export function App() {
           },
           refreshHud,
           audio.unlock,
+          () => Boolean(shareModal()),
         );
         const { workgroup, items } = flight.tune;
         const backend = flight.route.backend === "wasm" ? "Wasm" : "WebGPU";
@@ -279,7 +458,6 @@ export function App() {
 
         let nextUpdate = 0;
         let nextAudio = 0;
-        let nextPips = 0;
         let measuredSince = performance.now();
         let presented = 0;
         let fps = "— FPS";
@@ -287,56 +465,109 @@ export function App() {
           speed: 0, height: 0, warp: 0, supercruise: 0, cruisePulse: 0,
           scanPulse: 0, submerged: 0, splash: 0, mapOpen: false,
         };
-        const loop = createFixedStepLoop({
-          hz: 120,
-          step: (dt) => {
-            controls?.tick(dt);
-            prog.actions.step(dt);
-          },
-          render: ({ stepsRan, dt }) => {
-            if (signal.aborted || ctx.disposed || stepsRan === 0) return;
-            try {
-              flight.frame(ctx.getCurrentView(), stepsRan * dt);
-              const now = performance.now();
-              if (now >= nextPips) {
-                nextPips = now + 33;
-                syncPips();
-              }
-              if (now >= nextAudio) {
-                nextAudio = now + 33;
-                const F = prog.tables.Flight;
-                audioState.speed = F.speed[0] ?? 0;
-                audioState.height = F.height[0] ?? 0;
-                audioState.warp = F.warp[0] ?? 0;
-                audioState.supercruise = F.supercruise[0] ?? 0;
-                audioState.cruisePulse = F.cruise_pulse[0] ?? 0;
-                audioState.scanPulse = F.scan_pulse[0] ?? 0;
-                audioState.submerged = F.submerged[0] ?? 0;
-                audioState.splash = F.splash[0] ?? 0;
-                audioState.mapOpen = (prog.tables.MapState.open[0] ?? 0) === 1;
-                audio.update(audioState);
-              }
-              presented++;
-              if (now - measuredSince >= 1000) {
-                fps = Math.round(1000 * presented / (now - measuredSince)) + " FPS";
-                measuredSince = now;
-                presented = 0;
-              }
-              if (now < nextUpdate) return;
-              nextUpdate = now + 100;
-              syncSelectedSector(prog);
-              const data = instruments(prog);
-              if (location.search !== data.query || location.hash !== "") {
-                history.replaceState(null, "", location.pathname + data.query);
-              }
-              setHud(data);
-              const gpuMs = (flight.timer.getPassUs().totalUs ?? 0) / 1000;
-              setTelemetry(fps + (flight.timer.supported ? " · " + gpuMs.toFixed(1) + " ms" : ""));
-            } catch (error) {
-              fallback(error);
+        const STEP = 1 / 120;
+        let rafId = 0;
+        let prevTs = 0;
+        let acc = 0;
+        let loopRunning = false;
+        const onVisibility = () => {
+          if (document.hidden) {
+            prevTs = 0;
+            acc = 0;
+          }
+        };
+        document.addEventListener("visibilitychange", onVisibility);
+        const tickLoop = (ts: number) => {
+          if (!loopRunning || signal.aborted || ctx.disposed) return;
+          rafId = requestAnimationFrame(tickLoop);
+          if (document.hidden) {
+            prevTs = 0;
+            acc = 0;
+            return;
+          }
+          let rawDt = prevTs > 0 ? Math.min(Math.max(0, (ts - prevTs) * 0.001), 0.1) : STEP;
+          prevTs = ts;
+          // Snap vsync jitter (e.g. 120 Hz ProMotion 8.2–8.5 ms or 60 Hz 16.5–16.8 ms)
+          // to exact 120 Hz substeps so panning never drops (0-step) or doubles (2-step),
+          // while 240 Hz displays (4.17 ms) still accumulate to exact 120 FPS submitted.
+          const snapped = Math.round(rawDt * 120);
+          if (snapped >= 1 && snapped <= 4 && Math.abs(rawDt - snapped * STEP) < 0.0012) {
+            rawDt = snapped * STEP;
+          }
+          acc += rawDt;
+          let stepsRan = 0;
+          while (acc >= STEP && stepsRan < 4) {
+            if (!shareModal()) {
+              controls?.tick(STEP);
+              prog.actions.step(STEP);
             }
+            acc -= STEP;
+            stepsRan++;
+          }
+          if (stepsRan === 4 && acc > STEP) acc = STEP;
+          if (stepsRan === 0) return;
+          if (shareModal()) {
+            audio.update({ ...audioState, mapOpen: true });
+            return;
+          }
+          try {
+            const mode = captureMode;
+            if (mode !== "none") {
+              captureMode = "none";
+              const prevPhoto = prog.tables.Flight.photo[0] ?? 0;
+              prog.tables.Flight.photo[0] = 1;
+              flight.frame(ctx.getCurrentView(), stepsRan * STEP);
+              canvas.toBlob(mode === "share" ? openShareWithBlob : saveCanvasBlob, "image/png");
+              prog.tables.Flight.photo[0] = prevPhoto;
+            } else {
+              flight.frame(ctx.getCurrentView(), stepsRan * STEP);
+            }
+            // Keep in-system planet diamonds & labels locked to every rendered frame (120 Hz).
+            syncPips();
+            const now = performance.now();
+            if (now >= nextAudio) {
+              nextAudio = now + 33;
+              const F = prog.tables.Flight;
+              audioState.speed = F.speed[0] ?? 0;
+              audioState.height = F.height[0] ?? 0;
+              audioState.warp = F.warp[0] ?? 0;
+              audioState.supercruise = F.supercruise[0] ?? 0;
+              audioState.cruisePulse = F.cruise_pulse[0] ?? 0;
+              audioState.scanPulse = F.scan_pulse[0] ?? 0;
+              audioState.submerged = F.submerged[0] ?? 0;
+              audioState.splash = F.splash[0] ?? 0;
+              audioState.mapOpen = (prog.tables.MapState.open[0] ?? 0) === 1;
+              audio.update(audioState);
+            }
+            presented++;
+            if (now - measuredSince >= 1000) {
+              fps = Math.round(1000 * presented / (now - measuredSince)) + " FPS";
+              measuredSince = now;
+              presented = 0;
+            }
+            if (now < nextUpdate) return;
+            nextUpdate = now + 100;
+            syncSelectedSector(prog);
+            const data = instruments(prog);
+            setHud(data);
+            const gpuMs = (flight.timer.getPassUs().totalUs ?? 0) / 1000;
+            setTelemetry(fps + (flight.timer.supported ? " · " + gpuMs.toFixed(1) + " ms" : ""));
+          } catch (error) {
+            fallback(error);
+          }
+        };
+        const loop = {
+          start: () => {
+            if (loopRunning) return;
+            loopRunning = true;
+            rafId = requestAnimationFrame(tickLoop);
           },
-        });
+          dispose: () => {
+            loopRunning = false;
+            cancelAnimationFrame(rafId);
+            document.removeEventListener("visibilitychange", onVisibility);
+          },
+        };
         canvasW = canvas.clientWidth;
         canvasH = canvas.clientHeight;
         const observer = new ResizeObserver(() => {
@@ -371,18 +602,9 @@ export function App() {
     { onError: (error) => console.error("Wayfarer", error) },
   );
 
-  async function copyLink() {
-    try {
-      await navigator.clipboard.writeText(location.href);
-      notify("World link copied");
-    } catch {
-      notify("Copy the world link from the address bar");
-    }
-  }
-
   return (
-    <main>
-      <canvas ref={canvasEl} tabindex="0" aria-label="Wayfarer flight. Drag to steer 360 degrees, WASD to move, Shift to boost, Space to brake, M for Galaxy Map, or H for photo mode." />
+    <main onContextMenu={(ev) => ev.preventDefault()}>
+      <canvas ref={canvasEl} tabindex="0" aria-label="Wayfarer flight. Drag to steer 360 degrees, W A D to fly and strafe, S to brake, Space and Ctrl to move vertically, Shift to boost, M for Galaxy Map, P to take a photo, or H for photo mode." />
       <Show when={stage.status() === "loading"}>
         <div role="status" class="start" aria-live="polite">
           <div class="start-veil" aria-hidden="true" />
@@ -415,10 +637,16 @@ export function App() {
               when={!photo()}
               fallback={
                 <div class={read().mapOpen ? "photo chart" : "photo"}>
-                  <button type="button" class={restoreHint() ? "restore shown" : "restore"} aria-label="Exit photo mode"
-                    onClick={() => setPhoto(false)}>
-                    <kbd>H</kbd>Show HUD
-                  </button>
+                  <div class={restoreHint() || isTouch() ? "photo-bar shown" : "photo-bar"}>
+                    <button type="button" class="photo-shot" aria-label="Take screenshot" title="Take photo (P)"
+                      onPointerDown={(ev) => ev.stopPropagation()} onClick={requestScreenshot}>
+                      <Icon path={ICON_CAMERA} />
+                    </button>
+                    <button type="button" class={restoreHint() ? "restore shown" : "restore"} aria-label="Exit photo mode"
+                      onPointerDown={(ev) => ev.stopPropagation()} onClick={() => setPhoto(false)}>
+                      <kbd>H</kbd>Show HUD
+                    </button>
+                  </div>
                 </div>
               }
             >
@@ -436,14 +664,14 @@ export function App() {
                               aria-label={"Lock " + current().label} aria-pressed={current().locked ? "true" : "false"}
                               data-slot={pip.slot} onClick={() => controls?.lockBody(pip.slot)}
                               style={{
-                                transform: `translate(${current().screenX}px,${current().screenY}px)`,
+                                transform: `translate3d(${current().screenX}px,${current().screenY}px,0)`,
                                 "--bearing": current().rotation + "rad",
                                 "--visibility": String(0.25 + 0.56 * Math.cos(current().offAxisAngle) ** 4),
                               }}>
                               <Show when={current().onScreen}>
                                 <Show when={current().labelY}>
                                   <span class="pip-label" style={{
-                                    transform: `translate(${current().labelX - current().screenX}px,${current().labelY - current().screenY}px)`,
+                                    transform: `translate3d(${current().labelX - current().screenX}px,${current().labelY - current().screenY}px,0)`,
                                   }}>{current().label}</span>
                                 </Show>
                                 <Show when={current().locked}><span class="pip-eta">{current().eta}</span></Show>
@@ -543,6 +771,44 @@ export function App() {
                   />
                 </div>
                 <div class="touch-actions" role="group" aria-label="Touch flight controls">
+                  <div class="touch-tools">
+                    <button
+                      type="button"
+                      class="touch-icon"
+                      aria-label="Take screenshot"
+                      onPointerDown={(ev) => ev.stopPropagation()}
+                      onClick={requestScreenshot}
+                    >
+                      <Icon path={ICON_CAMERA} />
+                    </button>
+                    <button
+                      type="button"
+                      class="touch-icon"
+                      aria-label="Share view"
+                      onPointerDown={(ev) => ev.stopPropagation()}
+                      onClick={openShareModal}
+                    >
+                      <Icon path={ICON_SHARE} />
+                    </button>
+                    <button
+                      type="button"
+                      class="touch-icon"
+                      aria-label="Photo mode"
+                      onPointerDown={(ev) => ev.stopPropagation()}
+                      onClick={() => { clearTouch(); setPhoto(true); }}
+                    >
+                      <Icon path={ICON_EYE_OFF} />
+                    </button>
+                    <button
+                      type="button"
+                      class="touch-icon"
+                      aria-label={muted() ? "Unmute audio" : "Mute audio"}
+                      onPointerDown={(ev) => ev.stopPropagation()}
+                      onClick={toggleMute}
+                    >
+                      <Icon path={muted() ? ICON_MUTE : ICON_SOUND} />
+                    </button>
+                  </div>
                   <div class="touch-row">
                     <button
                       type="button"
@@ -551,7 +817,7 @@ export function App() {
                       onPointerDown={(ev) => ev.stopPropagation()}
                       onClick={() => controls?.command("scan")}
                     >
-                      <Icon path="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 4a6 6 0 1 0 0 12 6 6 0 0 0 0-12Zm0 4a2 2 0 1 0 0 4 2 2 0 0 0 0-4Z" />
+                      <Icon path={ICON_SCAN} />
                       Scan
                     </button>
                     <button
@@ -561,7 +827,7 @@ export function App() {
                       onPointerDown={(ev) => ev.stopPropagation()}
                       onClick={() => { clearTouch(); controls?.command("map"); }}
                     >
-                      <Icon path="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20ZM2 12h20M12 2a15 15 0 0 1 0 20M12 2a15 15 0 0 0 0 20" />
+                      <Icon path={ICON_MAP} />
                       Map
                     </button>
                   </div>
@@ -582,17 +848,19 @@ export function App() {
               <Show when={!isTouch() || read().mapOpen}>
                 <nav class={read().mapOpen || help() ? "awake" : ""} aria-label="Flight controls">
                   <button type="button" aria-pressed={read().mapOpen ? "true" : "false"} title="Galaxy Map (M)" onClick={() => { clearTouch(); controls?.command("map"); }}>
-                    <Icon path="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20ZM2 12h20M12 2a15 15 0 0 1 0 20M12 2a15 15 0 0 0 0 20" />
+                    <Icon path={ICON_MAP} />
                     Map<kbd aria-hidden="true">M</kbd>
                   </button>
                   <button type="button" class="icon" title={muted() ? "Unmute flight audio" : "Mute flight audio"}
                     onClick={toggleMute} aria-label={muted() ? "Unmute audio" : "Mute audio"}>
-                    <Icon path={muted()
-                      ? "M11 5 6 9H2v6h4l5 4V5Zm11 4-6 6m0-6 6 6"
-                      : "M11 5 6 9H2v6h4l5 4V5Zm4.5 3.5a5 5 0 0 1 0 7m3-10a9 9 0 0 1 0 13"} />
+                    <Icon path={muted() ? ICON_MUTE : ICON_SOUND} />
                   </button>
-                  <button type="button" class="icon" title="Copy a link to this world" onClick={copyLink} aria-label="Copy link">
-                    <Icon path="M10 14a4 4 0 0 0 6 0l4-4a4.2 4.2 0 0 0-6-6l-2 2m2 4a4 4 0 0 0-6 0l-4 4a4.2 4.2 0 0 0 6 6l2-2" />
+                  <button type="button" class="icon" title="Take photo (P)" onClick={requestScreenshot} aria-label="Take screenshot">
+                    <Icon path={ICON_CAMERA} />
+                  </button>
+                  <button type="button" title="Share exact location & view" onClick={openShareModal} aria-label="Share view">
+                    <Icon path={ICON_SHARE} />
+                    Share
                   </button>
                   <Show when={!isTouch()}>
                     <button type="button" class="icon keymap" title="Controls (?)" aria-expanded={help() ? "true" : "false"} aria-label="Controls"
@@ -611,6 +879,57 @@ export function App() {
                 </aside>
               </Show>
               <div class="notice" role="status">{notice()}</div>
+            </Show>
+            <Show when={shareModal()}>
+              {(s) => (
+                <div class="share-backdrop" role="dialog" aria-modal="true" aria-label="Share view"
+                  onPointerDown={(ev) => { if (ev.target === ev.currentTarget) closeShare(); }}>
+                  <section class="share-modal" onPointerDown={(ev) => ev.stopPropagation()}>
+                    <div class="share-head">
+                      <div>
+                        <h2>{s().name}</h2>
+                        <div class="share-sub">Paused · Exact location &amp; camera angle</div>
+                      </div>
+                      <button type="button" class="close" aria-label="Close share modal" onClick={closeShare}>
+                        <Icon path="m6 6 12 12M18 6 6 18" />
+                      </button>
+                    </div>
+                    <div class="share-preview">
+                      <img src={s().previewUrl} alt={`Captured view of ${s().name}`} />
+                    </div>
+                    <div class="share-downloads" role="group" aria-label="Download image">
+                      <button type="button" class="share-dl" onClick={() => downloadResolution(s().width, s().height, `Native (${s().width}×${s().height})`)}>
+                        <span>Native</span>
+                        <small>{s().width}×{s().height}</small>
+                      </button>
+                      <button type="button" class="share-dl" onClick={() => downloadResolution(3840, 2160, "4K (3840×2160)")}>
+                        <span>4K</span>
+                        <small>3840×2160</small>
+                      </button>
+                      <button type="button" class="share-dl" onClick={() => downloadResolution(1920, 1080, "1080p (1920×1080)")}>
+                        <span>1080p</span>
+                        <small>1920×1080</small>
+                      </button>
+                      <button type="button" class="share-dl" onClick={() => downloadResolution(1200, 630, "Social (1200×630)")}>
+                        <span>Social</span>
+                        <small>1200×630</small>
+                      </button>
+                    </div>
+                    <div class="share-link-row">
+                      <div class="share-url" title={s().url}>{s().url}</div>
+                      <button type="button" class="share-copy" onClick={copyShareUrl}>
+                        <Icon path={ICON_SHARE} />
+                        {s().copied ? "Copied" : "Copy link"}
+                      </button>
+                      <Show when={isTouch() && typeof navigator.share === "function"}>
+                        <button type="button" class="share-copy" onClick={nativeShareUrl}>
+                          Share…
+                        </button>
+                      </Show>
+                    </div>
+                  </section>
+                </div>
+              )}
             </Show>
           </div>
         )}

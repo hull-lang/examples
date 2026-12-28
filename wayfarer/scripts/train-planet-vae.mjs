@@ -218,21 +218,7 @@ assert.equal(seen.size,8);
 assert.equal(weather.size,8);
 assert(hot > 150 && habitable > 500 && ice > 300 && giants > 400 && tidal > 100 && crust > 100);
 assert(living > 500 && habitable - living > 500, "Liquid seas must include both living and barren worlds");
-
-// Distil three unobserved survey features. Chart rebases can now score
-// every orbit without decoding even one planet on the render thread.
-const lines = ["  // BEGIN climate means"];
-for (const [key, [count, ...sums]] of [...forecasts].sort(([a],[b])=>a-b)) {
-  assert(count > 50);
-  lines.push("  " + key + ": [" + sums.map(x => (x/count).toFixed(3)).join(", ") + "],");
-}
-lines.push("  // END climate means");
-const file = "src/scout.ts";
-const source = readFileSync(file, "utf8");
-const region = /  \/\/ BEGIN climate means\n[\s\S]*?  \/\/ END climate means/;
-assert(region.test(source));
-const next = source.replace(region, lines.join("\n"));
-if (source !== next) writeFileSync(file, next);
+for (const [, [count]] of forecasts) assert(count > 50);
 
 function climate(f,m,t,moon,giant) {
   const mean = new Float64Array(32);

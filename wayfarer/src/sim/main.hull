@@ -52,6 +52,7 @@ pub action visit(x: i32, y: i32, z: i32, slot: i32) effects pure {
   Helm.throttle = 0.42
   Helm.thrust = 0.0
   Helm.strafe = 0.0
+  Helm.lift = 0.0
   Helm.boost = 0.0
   Helm.brake = 0.0
   Helm.pan = 0.0
@@ -68,6 +69,7 @@ pub action visit(x: i32, y: i32, z: i32, slot: i32) effects pure {
   Flight.pitch = skim_pitch(Flight.home)
   Flight.speed = skim_speed(Flight.home)
   Flight.side_speed = 0.0
+  Flight.up_speed = 0.0
   Flight.velocity.x = 0.0
   Flight.velocity.y = 0.0
   Flight.velocity.z = 0.0
@@ -121,52 +123,6 @@ pub action scan_system() effects pure {
   }
   Flight.scan_pulse = 1.0
   Flight.scanned_star = System.star
-}
-
-// The manual controls are eased at 16/s. Capture the pending rates
-// before step() consumes the input, in the same units as the pilot.
-pub action record_pilot_sample() effects pure {
-  if Flight.home >= 24 {
-    Pilot.recorded = 0
-    return
-  }
-  pilot_features()
-  for i in 0..16 {
-    Pilot.sample[i] = Pilot.features[i]
-  }
-  let yaw = clamp(Helm.pan * 50.0, -1.0, 1.0)
-  Pilot.target[0] = yaw
-  Pilot.target[1] = clamp(Helm.tilt * (16.0 / 0.19), -1.0, 1.0)
-  Pilot.target[2] = clamp((Flight.roll + yaw * 0.13) / 0.18, -1.0, 1.0)
-  Pilot.target[3] = clamp((Helm.throttle - 0.42) / 0.42, -1.0, 1.0)
-  Pilot.recorded = 1
-}
-
-// A normalized gradient step on the output head. The sensor and feature
-// extractor stay intact. One recorded example funds exactly one update.
-pub action clone_pilot_step() effects pure {
-  if Pilot.recorded == 0 {
-    return
-  }
-  let mut norm = 1.0
-  for i in 0..16 {
-    norm += Pilot.sample[i] * Pilot.sample[i]
-  }
-  for j in 0..4 {
-    let row = 1072 + 16 * j
-    let mut dot = Pilot.weights[1136 + j]
-    for i in 0..16 {
-      dot += Pilot.weights[row + i] * Pilot.sample[i]
-    }
-    let error = Pilot.target[j] - (2.0 * logistic(2.0 * dot) - 1.0)
-    let step = 0.36 * error / norm
-    Pilot.weights[1136 + j] += step
-    for i in 0..16 {
-      Pilot.weights[row + i] += step * Pilot.sample[i]
-    }
-  }
-  Pilot.recorded = 0
-  Pilot.adapted = 1
 }
 
 pub action step(dt: f32) effects pure {

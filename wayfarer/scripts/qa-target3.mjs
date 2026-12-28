@@ -42,18 +42,13 @@ try {
   }
   assert(eligible > 0 && eligible < nodes.len);
   const base = await capture("01-map-default-3quarter");
-  assert(controls.likeCurrentWorld());
-  assert.equal(controls.getScoutMatch(), 1);
   controller.abort();
   window.close();
-  assert(base.equals(await frame()), "Scout altered True Color");
-  map.lens[0] = 2;
-  assert(!base.equals(await frame()), "Scout failed to brighten matches");
   map.lens[0] = 1;
   assert(!base.equals(await capture("04-map-biosphere-lens")));
   Flight.photo[0] = 1;
   const photo = await frame();
-  for (const lens of [0, 2]) {
+  for (const lens of [0, 1]) {
     map.lens[0] = lens;
     assert(photo.equals(await frame()), "Lens visible in photo mode");
   }

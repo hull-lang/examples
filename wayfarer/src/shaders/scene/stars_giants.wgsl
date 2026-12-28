@@ -841,8 +841,16 @@ fn fs_body(in: Globe) -> @location(0) vec4f {
     c = orbital(j, n, normal, ray, altitude, foot);
   }
   if (j == u32(cam.home)) { return vec4f(aerial_air(c, ray, length(in.p)), 1.0); }
-  let shell = short_column(j, n, ray, altitude, weight, false, deck).light;
-  c = c * (1.0 - towers * shell.a) + towers * shell.rgb;
+  let body_sun = star_direction(j, n, 0.0, 0u);
+  let shell_raw = short_column(j, n, ray, altitude, weight, false, deck).light;
+  let shell_mu = abs(dot(n, ray));
+  let shell_limb = smoothstep(0.06, 0.24, shell_mu);
+  let day_t = smoothstep(-0.20, 0.08, dot(n, body_sun));
+  let night_t = 0.035 + 0.965 * smoothstep(-0.34, -0.06, dot(n, body_sun));
+  let twi_tint = dot(shell_raw.rgb, vec3f(0.21, 0.72, 0.07)) * vec3f(0.46, 0.62, 0.88);
+  let shell_rgb = mix(twi_tint * night_t, shell_raw.rgb, day_t) * shell_limb;
+  let shell_a = shell_raw.a * shell_limb;
+  c = c * (1.0 - towers * shell_a) + towers * shell_rgb;
   c = distant_air(j, n, ray, max(0.0, altitude), c);
   let home = u32(cam.home);
   let atmo_top = select(32.0, 72.0, worlds.climate[home] == 7u);

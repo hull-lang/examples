@@ -2783,22 +2783,25 @@ fn march_column(ray: vec3f, reach_to_ground: f32, pixel: vec2u, arc: CloudArc, d
     transmittance -= residual;
   }
   let alpha = 1.0 - transmittance;
-  if (!giant && cam.sun_visible > 0.0 && cam.height < layer.x && theta > 0.45) {
+  let shaft_fade = 1.0 - smoothstep(layer.x - 1.2, layer.x, cam.height);
+  if (!giant && cam.sun_visible > 0.0 && shaft_fade > 0.0 && theta > 0.45) {
     var shafts = 0.0;
     let centre = eye + ray * (0.5 * arc.start);
     let reach_sun = ray * (0.288675 * arc.start);
     for (var k = -1; k <= 1; k += 2) {
       shafts += 0.5 * cloud_shadow(centre + f32(k) * reach_sun, j);
     }
-    radiance += sunlit * (cam.sun_visible * pow(theta, 7.0) * 0.15 * shafts * smoothstep(0.0, 13.0, arc.start) * smoothstep(0.0, 1.2, segment));
+    radiance += sunlit * (cam.sun_visible * shaft_fade * pow(theta, 7.0) * 0.15 * shafts * smoothstep(0.0, 13.0, arc.start) * smoothstep(0.0, 1.2, segment));
   }
   let path = aerial_path(ray, distance_sum / max(alpha, 0.00001));
   let color = mix(radiance, cloud_twilight(radiance, up), orbit) * path.a + alpha * path.rgb;
   let incidence = abs(dot(normalize(eye + ray * arc.start), ray));
-  let above = smoothstep(layer.y - 5.5, layer.y + 2.5, cam.height);
+  let above = smoothstep(layer.y - 3.5, layer.y + 4.5, cam.height);
   let r_top = r + layer.y;
   let limb_edge = select(sqrt(max(0.0, 1.0 - (r * r) / (r_top * r_top))), 0.22, giant);
-  let grazing = mix(1.0, smoothstep(max(0.094, limb_edge * 0.96), max(0.4, limb_edge + 0.18), incidence), above);
+  // Keep horizon clouds rich just above the cloud tops; only tuck the outer
+  // atmospheric limb inside the planetary disc once climbing into orbit.
+  let grazing = mix(1.0, smoothstep(0.02, 0.18, incidence), above);
   let foot = 2.0 * (arc.start + 0.45 * min(arc.first, 39.0)) / (r * cam.focal * cam.view_h);
   let towers = (0.19 + 0.32 * worlds.eddy[j]) * (1.0 - smoothstep(0.004, 0.019, foot));
   let limb = smoothstep(limb_edge * 0.96, limb_edge + select(0.18, 0.22, giant), incidence);
@@ -3963,8 +3966,16 @@ fn fs_body(in: Globe) -> @location(0) vec4f {
     c = orbital(j, n, normal, ray, altitude, foot);
   }
   if (j == u32(cam.home)) { return vec4f(aerial_air(c, ray, length(in.p)), 1.0); }
-  let shell = short_column(j, n, ray, altitude, weight, false, deck).light;
-  c = c * (1.0 - towers * shell.a) + towers * shell.rgb;
+  let body_sun = star_direction(j, n, 0.0, 0u);
+  let shell_raw = short_column(j, n, ray, altitude, weight, false, deck).light;
+  let shell_mu = abs(dot(n, ray));
+  let shell_limb = smoothstep(0.06, 0.24, shell_mu);
+  let day_t = smoothstep(-0.20, 0.08, dot(n, body_sun));
+  let night_t = 0.035 + 0.965 * smoothstep(-0.34, -0.06, dot(n, body_sun));
+  let twi_tint = dot(shell_raw.rgb, vec3f(0.21, 0.72, 0.07)) * vec3f(0.46, 0.62, 0.88);
+  let shell_rgb = mix(twi_tint * night_t, shell_raw.rgb, day_t) * shell_limb;
+  let shell_a = shell_raw.a * shell_limb;
+  c = c * (1.0 - towers * shell_a) + towers * shell_rgb;
   c = distant_air(j, n, ray, max(0.0, altitude), c);
   let home = u32(cam.home);
   let atmo_top = select(32.0, 72.0, worlds.climate[home] == 7u);

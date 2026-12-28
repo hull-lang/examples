@@ -7,7 +7,7 @@ import { setImmediate as next } from "node:timers/promises";
 import { JSDOM } from "jsdom";
 import { loadEngine } from "./load-engine.mjs";
 
-const { encodeAddress } = await loadEngine();
+const { encodeAddress, readPoseAddress } = await loadEngine();
 import { OfflineAudioContext } from "node-web-audio-api";
 import { create, globals } from "webgpu";
 
@@ -32,6 +32,8 @@ assert(app.href.startsWith(base.href));
 const requests = [];
 let submitted = 0;
 let link, callback, device, target, observer;
+let screenshots = 0;
+const downloads = [];
 let start = Promise.withResolvers();
 const errors = [];
 const log = console.error;
@@ -75,6 +77,15 @@ Object.defineProperties(HTMLCanvasElement.prototype, {
   clientWidth: { get: () => width },
   clientHeight: { get: () => height },
 });
+HTMLCanvasElement.prototype.toBlob = function (cb, type) {
+  screenshots++;
+  cb(new Blob([new Uint8Array([137, 80, 78, 71])], { type: type ?? "image/png" }));
+};
+window.HTMLAnchorElement.prototype.click = function () {
+  downloads.push(this.download);
+};
+window.URL.createObjectURL = () => "blob:wayfarer-test";
+window.URL.revokeObjectURL = () => {};
 HTMLCanvasElement.prototype.getContext = function (name) {
   assert.equal(name, "webgpu");
   let format;
@@ -150,8 +161,16 @@ try {
   assert(sound.getChannelData(0).some(v => Math.abs(v) > 0.0001), "Silent after first-gesture mute and unmute");
   assert.equal(query(".switcher"), null, "Header switcher clutter should be removed");
   assert.equal(query(".touch-stick"), null, "Touch joystick should stay hidden on desktop");
+  // R key is removed: pressing KeyR must NOT reset away from the active world.
   window.dispatchEvent(new window.KeyboardEvent("keydown", { code: "KeyR" }));
   await render();
+  assert.equal(query("h1").textContent, "Gl 678 Dreskara I Terraced mesas");
+  const navigateTo = async (search) => {
+    window.history.replaceState(null, "", "/wayfarer/" + search);
+    window.dispatchEvent(new window.Event("popstate"));
+    await render();
+  };
+  await navigateTo(encodeAddress(0, 0, 0, 0));
   assert.equal(location.search, encodeAddress(0, 0, 0, 0));
   assert.equal(location.hash, "");
   assert.match(query("h1").textContent, /Meridian-1.*Oceanic fjord/);
@@ -165,9 +184,19 @@ try {
   assert.equal(query(".system-pips"), null, "No sights on the canyon floor");
   assert.equal(press("Tab"), true, "Surface navigation must leave focus alone");
   assert.doesNotMatch(query(".telemetry").textContent, / · 0 m\/s$/);
-  assert.equal(press("Space"), false);
+  assert.equal(press("KeyS"), false);
   for (let i = 0; i < 6; i++) await render();
+  release("KeyS");
+  await render();
+  assert.match(query(".telemetry").textContent, / · 0 m\/s$/);
+  // Space rises vertically and Ctrl descends vertically from hover.
+  assert.equal(press("Space"), false);
+  for (let i = 0; i < 4; i++) await render();
   release("Space");
+  assert.doesNotMatch(query(".telemetry").textContent, / · 0 m\/s$/);
+  press("KeyS");
+  for (let i = 0; i < 6; i++) await render();
+  release("KeyS");
   await render();
   assert.match(query(".telemetry").textContent, / · 0 m\/s$/);
   // Shift alone boosts forward cleanly from hover.
@@ -175,8 +204,7 @@ try {
   for (let i = 0; i < 6; i++) await render();
   release("ShiftLeft");
   assert.doesNotMatch(query(".telemetry").textContent, / · 0 m\/s$/);
-  press("KeyR");
-  await render();
+  await navigateTo(encodeAddress(0, 0, 0, 0));
   // Observe the actual camera uploaded to Dawn without relying on slab offsets.
   let camera;
   GPUQueue.prototype.writeBuffer = function (buffer, offset, data, start, size) {
@@ -285,8 +313,8 @@ try {
       }
     }
   }
-  assert.match(location.search, /^\?w=[A-Za-z0-9_-]{7,19}$/);
-  assert.notEqual(location.search, encodeAddress(0, 0, 0, 0));
+  // Query string must NOT auto-mutate on flight/warp; Share modal creates exact-pose ?w= links on demand.
+  assert.equal(location.search, encodeAddress(0, 0, 0, 0));
   assert(query("h1").textContent.startsWith(planetName2 + " "));
   assert.match(query(".system").textContent, /Orbit/);
   assert(query(".system-pips"), "Planetary orbit should have sights");
@@ -345,13 +373,13 @@ try {
   await render();
   assert(query(".system-pips"));
   console.log("Surface, orbit, star, click, Tab, thrust tracking, chart and photo sight gates passed");
-  window.dispatchEvent(new window.KeyboardEvent("keydown", { code: "KeyR" }));
-  await render();
-  assert.equal(document.querySelectorAll("nav button").length, 4, "Desktop dock should stay minimal (Map, Mute, Link, Help)");
+  await navigateTo(encodeAddress(0, 0, 0, 0));
+  assert.equal(document.querySelectorAll("nav button").length, 5, "Desktop dock should have Map, Camera, Share, Mute, Help");
 
   const photoMode = () => {
     assert.equal(query(".hud").children.length, 1);
-    assert.equal(query(".hud").textContent, "HShow HUD");
+    assert(query(".photo-shot"), "Photo mode must show screenshot camera button");
+    assert.equal(query(".restore").textContent, "HShow HUD");
   };
   press("KeyH");
   await render();
@@ -363,6 +391,14 @@ try {
   window.dispatchEvent(new window.MouseEvent("mousemove"));
   await render();
   assert(query(".restore.shown"));
+  const beforePhotoShot = screenshots;
+  query(".photo-shot").click();
+  await render();
+  assert.equal(screenshots, beforePhotoShot + 1, "Clicking camera icon in Photo Mode must capture clean screenshot");
+  assert.match(downloads.at(-1), /^wayfarer-.*\.png$/);
+  press("KeyP");
+  await render();
+  assert.equal(screenshots, beforePhotoShot + 2, "Pressing P must capture clean screenshot");
   press("KeyM");
   await render();
   photoMode();
@@ -403,9 +439,24 @@ try {
   query(".keymap").click();
   await render();
   assert.match(query(".help").textContent, /Boost/);
-  query('button[aria-label="Copy link"]').click();
+  const beforeDockShot = screenshots;
+  query('nav button[aria-label="Take screenshot"]').click();
   await render();
-  assert.equal(link, location.href);
+  assert.equal(screenshots, beforeDockShot + 1, "Dock camera button must capture clean screenshot");
+  query('button[aria-label="Share view"]').click();
+  await render();
+  assert(query(".share-backdrop"), "Share button must pause and open share modal");
+  assert(query(".share-preview img")?.getAttribute("src"), "Share modal must display preview image of current view");
+  assert.equal(document.querySelectorAll(".share-dl").length, 4, "Share modal must offer 4 download resolutions");
+  query(".share-copy").click();
+  await render();
+  const sharedUrl = new URL(link);
+  const decodedShare = readPoseAddress(sharedUrl.search);
+  assert(decodedShare && decodedShare.pose, "Share modal must copy an exact-pose link");
+  assert.deepEqual(decodedShare.address, [0, 0, 0, 0]);
+  press("Escape");
+  await render();
+  assert.equal(query(".share-backdrop"), null, "Escape must close share modal and resume flight");
   assert.equal(requests.length, 2);
   assert.equal(new Set(requests).size, 2, "Repeated startup fetch");
   const wasm = requests.filter(path => path.endsWith(".wasm"));
@@ -454,19 +505,27 @@ try {
   performance.now = () => tick;
   await render();
   assert.match(query("h1").textContent, /Meridian-1/);
-  // Touch profile reveals camera joystick, Cruise toggle, Scan and Map buttons, hiding desktop dock.
+  // Touch profile reveals camera joystick, Cruise toggle, Scan, Map, Photo, Share, Photo Mode and Mute.
   const stick = query(".touch-stick");
   const cruiseBtn = query(".touch-cruise");
   const touchScanBtn = query(".touch-scan");
   const touchMapBtn = query(".touch-map");
-  assert(stick && cruiseBtn && touchScanBtn && touchMapBtn, "Touch flight HUD must show joystick, Cruise, Scan and Map");
+  const touchShotBtn = query('.touch-actions button[aria-label="Take screenshot"]');
+  const touchShareBtn = query('.touch-actions button[aria-label="Share view"]');
+  const touchPhotoBtn = query('.touch-actions button[aria-label="Photo mode"]');
+  assert(stick && cruiseBtn && touchScanBtn && touchMapBtn && touchShotBtn && touchShareBtn && touchPhotoBtn,
+    "Touch flight HUD must expose full controls (joystick, Cruise, Scan, Map, Photo, Share, Photo mode)");
   assert.equal(query("nav"), null, "Desktop dock should stay hidden during touch flight");
+  const beforeTouchShot = screenshots;
+  touchShotBtn.click();
+  await render();
+  assert.equal(screenshots, beforeTouchShot + 1, "Touch camera button must capture clean screenshot");
   touchScanBtn.click();
   await render();
   // Toggle Cruise on touch and verify speed rises from hover without holding.
-  press("Space");
+  press("KeyS");
   for (let i = 0; i < 6; i++) await render();
-  release("Space");
+  release("KeyS");
   await render();
   assert.match(query(".telemetry").textContent, / · 0 m\/s$/);
   const pEv = (type, id, x = 0, y = 0) => {

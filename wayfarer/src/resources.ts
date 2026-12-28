@@ -332,63 +332,45 @@ export async function createResources(
         const ground = (pipeline: GPURenderPipeline) => ({
           pipeline, bind: createRenderBindGroup(device, pipeline, S.vs_ground, pipeline === p.orbit ? S.fs_orbit_ground : S.fs_ground, 0, resources),
         });
-        const sea0 = p.sea[0];
-        if (!sea0) throw new Error("Missing base sea pipeline");
         const group = {
-          shafts: undefined as GPUBindGroup | undefined,
+          shafts: createShaderBindGroup(device, p.shafts, S.trace_shafts, 0, resources),
           terrain: createShaderBindGroup(device, p.terrain, S.build_patches, 0, resources),
           horizons: createShaderBindGroup(device, p.horizons, S.cast_horizons, 0, resources),
           cull: createShaderBindGroup(device, p.cull, S.cull_tiles, 0, resources),
           shadow: createShaderBindGroup(device, p.shadow, S.vs_shadow, 0, resources),
-          elevation: undefined as GPUBindGroup | undefined,
+          elevation: createRenderBindGroup(device, p.elevation, S.vs_ground, S.fs_elevation, 0, resources),
           waterSky: createRenderBindGroup(device, p.waterSky, S.vs_screen, S.fs_water_sky, 0, resources),
           mirrorSky: createRenderBindGroup(device, p.mirrorSky, S.vs_screen, S.fs_mirror_sky, 0, resources),
           surface: ground(p.surface),
-          transition: undefined as { pipeline: GPURenderPipeline; bind: GPUBindGroup } | undefined,
+          transition: ground(p.transition),
           orbit: ground(p.orbit),
           mirror: createRenderBindGroup(device, p.mirror, S.vs_reflect, S.fs_reflect, 0, resources),
           seaDepth: createRenderBindGroup(device, p.seaDepth, S.vs_sea_depth, S.fs_sea_depth, 0, resources),
           sea: [
-            { pipeline: sea0, bind: createRenderBindGroup(device, sea0, S.vs_sea, S.fs_sea, 0, resources) },
-            undefined,
-            undefined,
-          ] as ({ pipeline: GPURenderPipeline; bind: GPUBindGroup } | undefined)[],
-          window: [undefined, undefined] as ({ pipeline: GPURenderPipeline; bind: GPUBindGroup } | undefined)[],
+            { pipeline: p.sea[0], bind: createRenderBindGroup(device, p.sea[0], S.vs_sea, S.fs_sea, 0, resources) },
+            { pipeline: p.sea[1], bind: createRenderBindGroup(device, p.sea[1], S.vs_sea, S.fs_sea, 0, resources) },
+            { pipeline: p.sea[2], bind: createRenderBindGroup(device, p.sea[2], S.vs_sea, S.fs_lava, 0, resources) },
+          ] as const,
+          window: [
+            { pipeline: p.window[0], bind: createRenderBindGroup(device, p.window[0], S.vs_sea, S.fs_window, 0, resources) },
+            { pipeline: p.window[1], bind: createRenderBindGroup(device, p.window[1], S.vs_sea, S.fs_window, 0, resources) },
+          ] as const,
           body: createRenderBindGroup(device, p.body, S.vs_body, S.fs_body, 0, resources),
           photosphere: createRenderBindGroup(device, p.photosphere, S.vs_star_body, S.fs_star_body, 0, resources),
           corona: createRenderBindGroup(device, p.corona, S.vs_corona, S.fs_corona, 0, resources),
-          prominence: undefined as GPUBindGroup | undefined,
-          stream: undefined as GPUBindGroup | undefined,
-          disk: undefined as GPUBindGroup | undefined,
-          jet: undefined as GPUBindGroup | undefined,
+          prominence: createRenderBindGroup(device, p.prominence, S.vs_prominence, S.fs_prominence, 0, resources),
+          stream: createRenderBindGroup(device, p.stream, S.vs_stream, S.fs_stream, 0, resources),
+          disk: createRenderBindGroup(device, p.disk, S.vs_disk, S.fs_disk, 0, resources),
+          jet: createRenderBindGroup(device, p.jet, S.vs_star_jet, S.fs_star_jet, 0, resources),
           sky: createRenderBindGroup(device, p.sky, S.vs_screen, S.fs_sky, 0, resources),
           star: createRenderBindGroup(device, p.star, S.vs_star, S.fs_flare, 0, resources),
-          ring: undefined as GPUBindGroup | undefined,
+          ring: createRenderBindGroup(device, p.ring, S.vs_ring, S.fs_ring, 0, resources),
           cloudShell: createRenderBindGroup(device, p.cloudShell, S.vs_screen, S.fs_cloud_shell, 0, resources),
-          mist: undefined as GPUBindGroup | undefined,
-          slip: undefined as GPUBindGroup | undefined,
-          particle: undefined as GPUBindGroup | undefined,
-          mapStar: undefined as GPUBindGroup | undefined,
-          mapLink: undefined as GPUBindGroup | undefined,
-        };
-        const bindDeferred = () => {
-          if (p.shafts) group.shafts = createShaderBindGroup(device, p.shafts, S.trace_shafts, 0, resources);
-          if (p.elevation) group.elevation = createRenderBindGroup(device, p.elevation, S.vs_ground, S.fs_elevation, 0, resources);
-          if (p.transition) group.transition = ground(p.transition);
-          if (p.sea[1]) group.sea[1] = { pipeline: p.sea[1], bind: createRenderBindGroup(device, p.sea[1], S.vs_sea, S.fs_sea, 0, resources) };
-          if (p.sea[2]) group.sea[2] = { pipeline: p.sea[2], bind: createRenderBindGroup(device, p.sea[2], S.vs_sea, S.fs_lava, 0, resources) };
-          if (p.window[0]) group.window[0] = { pipeline: p.window[0], bind: createRenderBindGroup(device, p.window[0], S.vs_sea, S.fs_window, 0, resources) };
-          if (p.window[1]) group.window[1] = { pipeline: p.window[1], bind: createRenderBindGroup(device, p.window[1], S.vs_sea, S.fs_window, 0, resources) };
-          if (p.prominence) group.prominence = createRenderBindGroup(device, p.prominence, S.vs_prominence, S.fs_prominence, 0, resources);
-          if (p.stream) group.stream = createRenderBindGroup(device, p.stream, S.vs_stream, S.fs_stream, 0, resources);
-          if (p.disk) group.disk = createRenderBindGroup(device, p.disk, S.vs_disk, S.fs_disk, 0, resources);
-          if (p.jet) group.jet = createRenderBindGroup(device, p.jet, S.vs_star_jet, S.fs_star_jet, 0, resources);
-          if (p.ring) group.ring = createRenderBindGroup(device, p.ring, S.vs_ring, S.fs_ring, 0, resources);
-          if (p.mist) group.mist = createRenderBindGroup(device, p.mist, S.vs_screen, S.fs_ring_mist, 0, resources);
-          if (p.slip) group.slip = createRenderBindGroup(device, p.slip, S.vs_screen, S.fs_slip, 0, resources);
-          if (p.particle) group.particle = createRenderBindGroup(device, p.particle, S.vs_particle, S.fs_flare, 0, resources);
-          if (p.mapStar) group.mapStar = createRenderBindGroup(device, p.mapStar, S.vs_map_star, S.fs_map_star, 0, resources);
-          if (p.mapLink) group.mapLink = createRenderBindGroup(device, p.mapLink, S.vs_map_link, S.fs_map_link, 0, resources);
+          mist: createRenderBindGroup(device, p.mist, S.vs_screen, S.fs_ring_mist, 0, resources),
+          slip: createRenderBindGroup(device, p.slip, S.vs_screen, S.fs_slip, 0, resources),
+          particle: createRenderBindGroup(device, p.particle, S.vs_particle, S.fs_flare, 0, resources),
+          mapStar: createRenderBindGroup(device, p.mapStar, S.vs_map_star, S.fs_map_star, 0, resources),
+          mapLink: createRenderBindGroup(device, p.mapLink, S.vs_map_link, S.fs_map_link, 0, resources),
         };
         const warmController = new AbortController();
         const stopWarm = () => warmController.abort();
@@ -396,7 +378,6 @@ export async function createResources(
         owned.push({ destroy: () => { stopWarm(); signal?.removeEventListener("abort", stopWarm); } });
         if (context.eagerPipelines) {
           await p.compileDeferred(warmController.signal);
-          bindDeferred();
         }
         return {
           p, group, kernels, tables, cam, map_state, patchMesh, tile_draws, tile_ids, body, photosphere, arch, worlds, linear_smp,
@@ -407,7 +388,6 @@ export async function createResources(
             if (context.eagerPipelines) return Promise.resolve();
             return p.compileDeferred(warmController.signal).then(() => {
               if (warmController.signal.aborted) return;
-              bindDeferred();
               syncClouds();
             }).catch((err: unknown) => {
               if (!warmController.signal.aborted) console.warn("Deferred shader warmup failed", err);

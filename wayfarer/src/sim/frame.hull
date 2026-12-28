@@ -43,6 +43,7 @@ hull Flight[1] {
   impact_time: f32
   speed: f32
   side_speed: f32
+  up_speed: f32
   pitch: f32
   roll: f32
   free_cam: i32
@@ -94,6 +95,7 @@ hull Helm[1] {
   throttle: f32
   thrust: f32
   strafe: f32
+  lift: f32
   boost: f32
   brake: f32
   pan: f32
@@ -241,31 +243,32 @@ fn clear_sky(slot: i32, star: i32, dx: f32, dy: f32, dz: f32, distance: f32) -> 
   let mu = Flight.normal.x * dx + Flight.normal.y * dy + Flight.normal.z * dz
   let tangent = max(0.0, -mu * eye)
   let impact = eye * sqrt(max(0.0, 1.0 - min(mu, 0.0) * min(mu, 0.0)))
+  let sun_rad = clamp(Bodies.radius[clamp(star, 24, 25)] / max(1.0, distance), 0.012, 0.065)
   if p >= 24 or Bodies.climate[p] == 7 {
-    return select(0.0, 1.0, impact >= r or mu >= 0.0)
+    return select(smoothstep(r - 0.5 * sun_rad * tangent, r + sun_rad * tangent, impact), 1.0, mu >= 0.0)
   }
-  if impact < r - 3.0 {
+  if impact < r - 3.5 {
     return 0.0
   }
-  if impact > r + 9.0 or Flight.height > 4.3 * r {
+  if impact > r + 9.5 or Flight.height > 4.3 * r {
     return 1.0
   }
   let mut t = max(0.008, tangent - sqrt(18.0 * r + 81.0))
   let mut light = 1.0
-  for i in 0..48 {
+  for i in 0..44 {
     let x = Flight.normal.x * eye + dx * t
     let y = Flight.normal.y * eye + dy * t
     let z = Flight.normal.z * eye + dz * t
     let d = sqrt(x * x + y * y + z * z)
-    if d > r + 9.0 and t > tangent {
+    if d > r + 9.5 and t > tangent {
       break
     }
     let gap = d - r - surface_height(p, x / d, y / d, z / d)
-    light = min(light, smoothstep(0.0, 0.004 * t, gap))
+    light = min(light, smoothstep(-0.35 * sun_rad * t, 0.95 * sun_rad * t, gap))
     if light == 0.0 {
       break
     }
-    t += min(0.8, 0.008 + 0.24 * t)
+    t += min(0.55, 0.012 + 0.16 * t)
   }
   return light
 }
@@ -405,12 +408,11 @@ fn camera() effects pure {
   Flight.sun2.y = s2y * inv2
   Flight.sun2.z = s2z * inv2
 
-  Flight.sun_visible = clear_sky(p, 24, Flight.sun.x, Flight.sun.y, Flight.sun.z, 1.0 / inv)
-  Flight.companion_visible = if System.star_count == 2 {
-    clear_sky(p, 25, Flight.sun2.x, Flight.sun2.y, Flight.sun2.z, 1.0 / inv2)
-  } else {
-    0.0
-  }
+  let vis1 = clear_sky(p, 24, Flight.sun.x, Flight.sun.y, Flight.sun.z, 1.0 / inv)
+  let vis2 = select(0.0, clear_sky(p, 25, Flight.sun2.x, Flight.sun2.y, Flight.sun2.z, 1.0 / inv2), System.star_count == 2)
+  let vis_k = 1.0 - exp(-Flight.dt * 9.0)
+  Flight.sun_visible = select(vis1, Flight.sun_visible + (vis1 - Flight.sun_visible) * vis_k, Flight.dt > 0.0)
+  Flight.companion_visible = select(vis2, Flight.companion_visible + (vis2 - Flight.companion_visible) * vis_k, Flight.dt > 0.0)
 
   Flight.orbit_lod = if p >= 24 {
     1.0

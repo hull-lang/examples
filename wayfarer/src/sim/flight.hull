@@ -174,7 +174,7 @@ fn manual(dt: f32) effects pure {
   }
 
   let stopping = Helm.brake > 0.0
-  Helm.throttle = select(clamp(Helm.throttle + dt * Helm.thrust * 0.68, -0.25, 1.0), 0.0, stopping)
+  Helm.throttle = select(clamp(Helm.throttle + dt * Helm.thrust * 0.68, 0.0, 1.0), 0.0, stopping)
   let sub = Flight.submerged
   let giant = Bodies.climate[p] == 7
   let wet = Bodies.ocean_flag[p] > 0.5 and Bodies.lava_flag[p] < 0.5
@@ -204,7 +204,7 @@ fn manual(dt: f32) effects pure {
   let range = min(Flight.height, satellite)
   let mut cruise = select(max(0.0, range - 6.0 * radius), min(max(0.0, Flight.height - 6.0 * radius), max(0.0, satellite - 600.0)), stellar)
   let mut brake_radius = radius
-  let steering = abs(Helm.pan) + abs(Helm.tilt) > 0.0001 or Helm.strafe != 0.0
+  let steering = abs(Helm.pan) + abs(Helm.tilt) > 0.0001 or Helm.strafe != 0.0 or Helm.lift != 0.0
   let cancel = Helm.drive > 0.0 or stopping or steering or Helm.thrust < 0.0
   if cancel or (Flight.sight == Sight.Parking and Helm.thrust == 0.0 and Helm.boost == 0.0) {
     release_sight()
@@ -248,6 +248,7 @@ fn manual(dt: f32) effects pure {
     Helm.throttle = 0.0
     follow_sight(dt, boost)
     Flight.side_speed = 0.0
+    Flight.up_speed = 0.0
     if remaining <= dt * local_limit {
       Flight.speed = 0.0
       Flight.height -= remaining
@@ -289,36 +290,42 @@ fn manual(dt: f32) effects pure {
     }
   }
   let limit = local_limit + cruise_speed(cruise, brake_radius, Flight.sight == Sight.Approach)
-  let throttle = select(clamp(0.78 * Helm.throttle + 0.62 * Helm.boost, -1.0, 1.0), 0.0, stopping)
+  let throttle = select(clamp(0.78 * Helm.throttle + 0.62 * Helm.boost, 0.0, 1.0), 0.0, stopping)
   let lateral = select(0.55 * Helm.strafe, 0.0, stopping)
-  let norm = 1.0 / max(1.0, sqrt(throttle * throttle + lateral * lateral))
+  let vertical_in = select(0.55 * Helm.lift, 0.0, stopping)
+  let norm = 1.0 / max(1.0, sqrt(throttle * throttle + lateral * lateral + vertical_in * vertical_in))
   let demand = mix(local_limit, limit, boost) * norm
   let response = 1.0 - exp(-dt * select(mix(4.6, 7.2, sub), 54.0, stopping))
-  let speed = clamp(mix(Flight.speed, demand * throttle, response), -limit, limit)
+  let speed = clamp(mix(Flight.speed, demand * throttle, response), 0.0, limit)
   // Match the forward throttle's acceleration envelope. A short key
   // press trims the sight by a small angle even at the stellar limit.
-  // Full boost bypasses the throttle ramp on both axes. Release
+  // Full boost bypasses the throttle ramp on all axes. Release
   // and braking are independent of the throttle setting.
   let delta_side = demand * lateral - Flight.side_speed
   let slew = 0.78 * 0.68 * demand / max(0.00001, abs(delta_side))
   let rate = select(16.0, mix(min(16.0, slew), 16.0, boost), delta_side * lateral > 0.0)
   let side_speed = Flight.side_speed + delta_side * (1.0 - exp(-dt * select(rate, 54.0, stopping)))
+  let delta_up = demand * vertical_in - Flight.up_speed
+  let up_rate = select(mix(7.5, 16.0, boost), 54.0, stopping)
+  let up_speed = Flight.up_speed + delta_up * (1.0 - exp(-dt * up_rate))
   // End the decay at rest. Even a zero-length move_normal renormalizes
   // the frame, which would make a hovering ship drift at large radii.
-  if throttle == 0.0 and lateral == 0.0 and abs(speed) + abs(side_speed) < 0.00001 {
+  if throttle == 0.0 and lateral == 0.0 and vertical_in == 0.0 and abs(speed) + abs(side_speed) + abs(up_speed) < 0.00001 {
     Flight.speed = 0.0
     Flight.side_speed = 0.0
+    Flight.up_speed = 0.0
     return
   }
-  let cap = min(1.0, limit / max(0.00001, sqrt(speed * speed + side_speed * side_speed)))
+  let cap = min(1.0, limit / max(0.00001, sqrt(speed * speed + side_speed * side_speed + up_speed * up_speed)))
   Flight.side_speed = side_speed * cap
-  if cruise > 0.0 and Helm.drive <= 0.0 and (abs(speed) + abs(side_speed) > local_limit or boost > 0.0) {
-    cruise_step(dt, speed * cap, side_speed * cap, boost)
+  Flight.up_speed = up_speed * cap
+  if cruise > 0.0 and Helm.drive <= 0.0 and (abs(speed) + abs(side_speed) + abs(up_speed) > local_limit or boost > 0.0) {
+    cruise_step(dt, speed * cap, side_speed * cap, up_speed * cap, boost)
     return
   }
-  let vx = (Flight.forward.x * speed + Flight.right.x * side_speed) * cap
-  let vy = (Flight.forward.y * speed + Flight.right.y * side_speed) * cap
-  let vz = (Flight.forward.z * speed + Flight.right.z * side_speed) * cap
+  let vx = (Flight.forward.x * speed + Flight.right.x * side_speed + Flight.up.x * up_speed) * cap
+  let vy = (Flight.forward.y * speed + Flight.right.y * side_speed + Flight.up.y * up_speed) * cap
+  let vz = (Flight.forward.z * speed + Flight.right.z * side_speed + Flight.up.z * up_speed) * cap
   let nx = Flight.normal.x
   let ny = Flight.normal.y
   let nz = Flight.normal.z
@@ -435,4 +442,5 @@ fn manual(dt: f32) effects pure {
   let resolved = min(1.0, scale * magnitude / requested)
   Flight.speed = speed * cap * resolved
   Flight.side_speed *= resolved
+  Flight.up_speed *= resolved
 }

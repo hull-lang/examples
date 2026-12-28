@@ -1,7 +1,6 @@
 import { createArrival } from "./arrival";
 import { createFramePasses } from "./frame-passes";
 import type { WayfarerContext } from "./graphics";
-import { updateScout } from "./navigation";
 import { createResources } from "./resources";
 import * as sceneShader from "./shaders/scene.wgsl";
 import { HULL_LAYOUT, type HullProgram } from "./sim/main.hull?wasm";
@@ -42,7 +41,7 @@ export async function createWayfarer(
   let sectorZ = System.sz[0];
   let planet = -1;
   let chartOpen = false;
-  let chartX = 0, chartY = 0, chartZ = 0, scoutFlag = 0;
+  let chartX = 0, chartY = 0, chartZ = 0;
   let mapX = 0, mapY = 0, mapZ = 0;
 
   function encodeFrame(view: GPUTextureView, dt: number) {
@@ -87,16 +86,13 @@ export async function createWayfarer(
     }
     if (mapOpen || chartOpen !== mapOpen) tables.uploadTable(prog, "MapState");
     if (mapOpen) {
-      updateScout(prog);
       const x = MapState.cx[0] ?? 0, y = MapState.cy[0] ?? 0, z = MapState.cz[0] ?? 0;
       const dx = MapState.offset[0] ?? 0, dy = MapState.offset[1] ?? 0, dz = MapState.offset[2] ?? 0;
-      const flags = ChartNodes.flags[0] ?? 0;
-      if (!chartOpen || sectorChanged || chartX !== x || chartY !== y || chartZ !== z || scoutFlag !== flags) {
+      if (!chartOpen || sectorChanged || chartX !== x || chartY !== y || chartZ !== z) {
         tables.uploadTable(prog, "ChartNodes");
         chartX = x;
         chartY = y;
         chartZ = z;
-        scoutFlag = flags;
       } else if (mapX !== dx || mapY !== dy || mapZ !== dz) {
         const alpha = ChartNodes.alpha;
         device.queue.writeBuffer(

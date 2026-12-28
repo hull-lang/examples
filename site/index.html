@@ -22,7 +22,7 @@
     <meta property="og:image:type" content="image/jpeg" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
-    <meta property="og:image:alt" content="Helm and Hull naval combat, Cosmos Saturn rings, and Wayfarer volcanic caldera rendered in WebGPU" />
+    <meta property="og:image:alt" content="A ship in rough seas in Helm and Hull, Saturn and its rings in Cosmos, and lava rivers beneath a blue-white star in Wayfarer" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="Hull Examples — Live WebGPU + Wasm Showcases" />
     <meta
@@ -30,7 +30,7 @@
       content="Command a fleet in Helm &amp; Hull, zoom 37 orders of magnitude in Cosmos, and fly from underwater reefs to 2⁹⁶ star systems in Wayfarer. All three run live in WebGPU and Wasm."
     />
     <meta name="twitter:image" content="https://hull-lang.github.io/examples/assets/og-examples.jpg" />
-    <meta name="twitter:image:alt" content="Helm and Hull naval combat, Cosmos Saturn rings, and Wayfarer volcanic caldera rendered in WebGPU" />
+    <meta name="twitter:image:alt" content="A ship in rough seas in Helm and Hull, Saturn and its rings in Cosmos, and lava rivers beneath a blue-white star in Wayfarer" />
     <style>
       :root {
         color-scheme: dark;
@@ -329,7 +329,7 @@
 
         <article class="card">
           <a class="media" href="./wayfarer/">
-            <img src="./assets/wayfarer-hero.jpg" alt="Wayfarer low orbit over snow-capped fjords, turquoise seas, and sweeping planetary rings" />
+            <img src="./assets/wayfarer-hero.jpg" alt="Twin suns shine through violet clouds over a mountain lake in Wayfarer" />
             <img
               class="gif"
               src="./assets/wayfarer-demo.gif"
@@ -344,15 +344,18 @@
               <span class="stack">Hull + @hull-lang/sdk</span>
             </div>
             <p class="desc">
-              Fly seamlessly from FFT-ocean fjords and volcanic calderas through Hillaire volumetric
-              cloud decks to planetary rings, O-class stars, pulsars, and 2⁹⁶ deterministic star
-              systems. Zero external assets at runtime.
+              79 octillion (<code>2⁹⁶</code>) physically simulated star systems in
+              <strong>~221 KB gzip</strong> with <strong>0 external textures or meshes</strong>.
+              Single-source Wasm + WGSL terrain, 256-pt Stockham FFT oceans, Hillaire multi-scattering
+              clouds, 131,072 stateless GPU particles, and 3 packed Hull micro-NNs (planet DNA,
+              scenic landing, arrival glide) inside one 517 KB SoA slab at 120 Hz.
             </p>
             <div class="stats">
               <span class="stat">2⁹⁶ star systems</span>
-              <span class="stat">~220 KB gzip</span>
-              <span class="stat">3 Hull micro-NNs</span>
-              <span class="stat">WASD · Shift · C Scan · M Map</span>
+              <span class="stat">221 KB gzip · 0 assets</span>
+              <span class="stat">53 KB Wasm · 517 KB slab</span>
+              <span class="stat">131,072 GPU particles</span>
+              <span class="stat">3 Hull micro-NNs · 120 Hz</span>
             </div>
             <div class="actions">
               <a class="btn btn-primary" href="./wayfarer/">Fly Live</a>

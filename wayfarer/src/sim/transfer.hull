@@ -4,6 +4,7 @@ use "./targets"
 fn begin_leg() effects pure {
   Flight.free_cam = 0
   Flight.side_speed = 0.0
+  Flight.up_speed = 0.0
   pilot_clear()
   Helm.elapsed = 0.0
   Helm.ground_h = Flight.seabed

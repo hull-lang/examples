@@ -1,40 +1,4 @@
 import { HULL_LAYOUT, type HullProgram } from "./sim/main.hull?wasm";
-import { createScout, survey, type DNA } from "./scout";
-
-const scouts = new WeakMap<HullProgram, ReturnType<typeof createScout>>();
-
-function worldDNA({ Bodies: b, System }: HullProgram["tables"], i: number): DNA {
-  const flora = b.flora_kind[i] ?? 0;
-  return [
-    Number((b.density[i] ?? 0) > 0), Number((System.star_count[0] ?? 1) > 1),
-    b.liquid[i] ?? 0, b.aurora_strength[i] ?? 0, b.weather_intensity[i] ?? 0,
-    Number(b.climate[i] === 7), flora > 0 && flora < 5 ? 0.5 + 0.5 * (b.biolum_strength[i] ?? 0) : 0,
-    b.equilibrium_k[i] ?? 0,
-  ];
-}
-
-// Byte 2 is zero on a new chart. Preserve the low flags and density,
-// and leave the selection, visibility fade and hover geometry alone.
-export function updateScout(prog: HullProgram) {
-  const scout = scouts.get(prog);
-  const { ChartNodes: nodes, Bodies } = prog.tables;
-  if (!scout || (nodes.flags[0] ?? 0) >>> 16) return;
-  for (let i = 0; i < nodes.len; i++) {
-    const flags = (nodes.flags[i] ?? 0) & 65535;
-    let best = 0;
-    if (flags & 8) {
-      for (let j = 0; j < 24; j++) {
-        if (Bodies.radius[j]) best = Math.max(best, scout.score(worldDNA(prog.tables, j)));
-      }
-    } else {
-      const binary = (flags >> 4) & 1;
-      for (let j = 0; j < (nodes.planet_count[i] ?? 0); j++) {
-        best = Math.max(best, scout.score(survey(prog.actions.chart_dna(i, j), binary)));
-      }
-    }
-    nodes.flags[i] = flags | ((1 + Math.round(254 * best)) << 16);
-  }
-}
 
 const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 const TOKEN_MASK = [0x6a, 0x9f, 0x3c, 0xd4, 0x51, 0xe8, 0x27, 0xb3, 0x85, 0x1e, 0xc2, 0x49, 0x76, 0xaf] as const;
@@ -85,6 +49,25 @@ function fromBase64Url(token: string): Uint8Array | undefined {
   return out;
 }
 
+export interface ExactPose {
+  normal: readonly [number, number, number];
+  forward: readonly [number, number, number];
+  up: readonly [number, number, number];
+  height: number;
+  time: number;
+}
+
+export interface DecodedAddress {
+  address: [number, number, number, number];
+  pose?: ExactPose;
+}
+
+function maskBytes(bytes: Uint8Array) {
+  for (let i = 0; i < bytes.length; i++) {
+    bytes[i] = (bytes[i] ?? 0) ^ (TOKEN_MASK[i % TOKEN_MASK.length] ?? 0);
+  }
+}
+
 // Compact lossless query-param address (?w=<token>) encoding all 2^96 × 26 worlds
 // cleanly without exposing raw sector coordinates in the URL.
 export function encodeAddress(sx: number, sy: number, sz: number, slot: number): string {
@@ -108,25 +91,69 @@ export function encodeAddress(sx: number, sy: number, sz: number, slot: number):
     else view.setInt32(off, v, true);
   }
   raw[raw.length - 1] = tokenChecksum(raw, raw.length - 1);
-  for (let i = 0; i < raw.length; i++) raw[i] = (raw[i] ?? 0) ^ (TOKEN_MASK[i] ?? 0);
+  maskBytes(raw);
   return "?w=" + toBase64Url(raw);
 }
 
-export function readAddress(search: string): [number, number, number, number] | undefined {
-  if (search === "" || search === "?") return [0, 0, 0, 0];
+// Lossless bit-exact share token encoding world + exact float32 location, altitude,
+// camera orientation (normal, forward, up), and solar clock so shared links open to the exact view.
+export function encodePoseAddress(prog: HullProgram): string {
+  const { System, Flight } = prog.tables;
+  const x = (System.sx[0] ?? 0) | 0;
+  const y = (System.sy[0] ?? 0) | 0;
+  const z = (System.sz[0] ?? 0) | 0;
+  const rawSlot = (Flight.home[0] ?? 0) | 0;
+  const s = isValidSlot(rawSlot) ? rawSlot : 0;
+  const inRange = (limit: number) =>
+    x >= -limit && x < limit && y >= -limit && y < limit && z >= -limit && z < limit;
+  const widthCode = inRange(128) ? 0 : inRange(32768) ? 1 : 2;
+  const width = 1 << widthCode;
+  const POSE_BYTES = 44; // 11 × float32: normal(3), forward(3), up(3), height, time
+  const raw = new Uint8Array(2 + 3 * width + POSE_BYTES);
+  const view = new DataView(raw.buffer);
+  raw[0] = 0x80 | (widthCode << 5) | s;
+  const coords = [x, y, z] as const;
+  for (let i = 0; i < 3; i++) {
+    const v = coords[i] ?? 0;
+    const off = 1 + i * width;
+    if (width === 1) view.setInt8(off, v);
+    else if (width === 2) view.setInt16(off, v, true);
+    else view.setInt32(off, v, true);
+  }
+  let off = 1 + 3 * width;
+  const floats = [
+    Flight.normal[0] ?? 0, Flight.normal[1] ?? 1, Flight.normal[2] ?? 0,
+    Flight.forward[0] ?? 0, Flight.forward[1] ?? 0, Flight.forward[2] ?? 1,
+    Flight.up[0] ?? 0, Flight.up[1] ?? 1, Flight.up[2] ?? 0,
+    Flight.height[0] ?? 0,
+    Flight.time[0] ?? 0,
+  ];
+  for (const val of floats) {
+    view.setFloat32(off, val, true);
+    off += 4;
+  }
+  raw[raw.length - 1] = tokenChecksum(raw, raw.length - 1);
+  maskBytes(raw);
+  return "?w=" + toBase64Url(raw);
+}
+
+export function readPoseAddress(search: string): DecodedAddress | undefined {
+  if (search === "" || search === "?") return { address: [0, 0, 0, 0] };
   if (!search.startsWith("?")) return;
   const query = new URLSearchParams(search.slice(1));
   const token = query.get("w");
   if (!token) return;
   const raw = fromBase64Url(token);
-  if (!raw || raw.length < 5 || raw.length > 14) return;
-  for (let i = 0; i < raw.length; i++) raw[i] = (raw[i] ?? 0) ^ (TOKEN_MASK[i] ?? 0);
+  if (!raw || raw.length < 5 || raw.length > 60) return;
+  maskBytes(raw);
   const header = raw[0] ?? 0;
-  const widthCode = header >> 5;
+  const hasPose = (header & 0x80) !== 0;
+  const widthCode = (header >> 5) & 3;
   const slot = header & 31;
   if (widthCode > 2 || !isValidSlot(slot)) return;
   const width = 1 << widthCode;
-  if (raw.length !== 2 + 3 * width) return;
+  const expectedLen = 2 + 3 * width + (hasPose ? 44 : 0);
+  if (raw.length !== expectedLen) return;
   if (raw[raw.length - 1] !== tokenChecksum(raw, raw.length - 1)) return;
   const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
   const readCoord = (idx: number) => {
@@ -135,7 +162,46 @@ export function readAddress(search: string): [number, number, number, number] | 
     if (width === 2) return view.getInt16(off, true);
     return view.getInt32(off, true);
   };
-  return [readCoord(0), readCoord(1), readCoord(2), slot];
+  const address: [number, number, number, number] = [readCoord(0), readCoord(1), readCoord(2), slot];
+  if (!hasPose) return { address };
+  let off = 1 + 3 * width;
+  const f = () => { const v = view.getFloat32(off, true); off += 4; return v; };
+  const normal: [number, number, number] = [f(), f(), f()];
+  const forward: [number, number, number] = [f(), f(), f()];
+  const up: [number, number, number] = [f(), f(), f()];
+  const height = f();
+  const time = f();
+  if (![...normal, ...forward, ...up, height, time].every(Number.isFinite)) return;
+  if (Math.hypot(...normal) < 0.5 || Math.hypot(...forward) < 0.5 || Math.hypot(...up) < 0.5) return;
+  return { address, pose: { normal, forward, up, height, time } };
+}
+
+export function readAddress(search: string): [number, number, number, number] | undefined {
+  return readPoseAddress(search)?.address;
+}
+
+export function applyResolvedAddress(prog: HullProgram, address: [number, number, number, number], pose?: ExactPose) {
+  prog.actions.visit(...address);
+  if (!pose) return;
+  const { Flight, Helm } = prog.tables;
+  prog.actions.take_control();
+  Helm.throttle[0] = 0;
+  Helm.thrust[0] = 0;
+  Helm.boost[0] = 0;
+  Helm.strafe[0] = 0;
+  Helm.lift[0] = 0;
+  Helm.brake[0] = 0;
+  Helm.pan[0] = 0;
+  Helm.tilt[0] = 0;
+  Flight.speed[0] = 0;
+  Flight.side_speed[0] = 0;
+  Flight.up_speed[0] = 0;
+  Flight.normal.set(pose.normal);
+  Flight.forward.set(pose.forward);
+  Flight.up.set(pose.up);
+  Flight.height[0] = pose.height;
+  Flight.time[0] = pose.time;
+  prog.actions.step(0);
 }
 
 // Each onset, nucleus and ending has its own bit range. The 20-bit
@@ -553,22 +619,110 @@ export function instruments(prog: HullProgram) {
     tour: Helm.tour[0] === 1,
     altLabel: submerged ? "Depth" : isStar ? "Photosphere" : giant ? "Cloud datum" : "Altitude",
     altitude: submerged ? measure(waterDepth) : measure(giant ? height : Math.max(0, altitude)),
-    speed: measure(Math.hypot(Flight.speed[0] ?? 0, Flight.side_speed[0] ?? 0)) + "/s",
+    speed: measure(Math.hypot(Flight.speed[0] ?? 0, Flight.side_speed[0] ?? 0, Flight.up_speed[0] ?? 0)) + "/s",
     roll: Flight.roll[0] ?? 0,
     inProgress,
     action: inProgress ? arrival : target !== home ? "Fly to" : isStar ? (nearCorona ? "Orbit" : "Skim") : height >= 45 ? (giant ? "Skim" : "Land") : "Orbit",
   };
 }
 
+const HOME_SEED_KEY = "wayfarer.home.seed";
+
+function mixU32(s: number): number {
+  let z = (s + 0x9e3779b9) | 0;
+  z = Math.imul(z ^ (z >>> 16), 0x85ebca6b);
+  z = Math.imul(z ^ (z >>> 13), 0xc2b2ae35);
+  return (z ^ (z >>> 16)) >>> 0;
+}
+
+export function resolveHomeSeed(): number {
+  try {
+    const saved = window.localStorage.getItem(HOME_SEED_KEY);
+    if (saved && /^[1-9]\d{0,9}$/.test(saved)) {
+      const parsed = Number(saved);
+      if (Number.isInteger(parsed) && parsed > 0 && parsed <= 0xffffffff) return parsed >>> 0;
+    }
+  } catch {
+    // Private browsing or opaque origins may block localStorage.
+  }
+  let seed = 0;
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    const buf = new Uint32Array(1);
+    crypto.getRandomValues(buf);
+    seed = buf[0] ?? 0;
+  }
+  if (seed === 0) seed = ((Math.random() * 0xfffffffe) >>> 0) + 1;
+  try {
+    window.localStorage.setItem(HOME_SEED_KEY, String(seed));
+  } catch {
+    // Ignore storage quota or privacy rejections.
+  }
+  return seed >>> 0;
+}
+
+export function pickHomeAddress(prog: HullProgram, seed: number): [number, number, number, number] {
+  const { ChartNodes } = prog.tables;
+  const s1 = mixU32(seed);
+  const s2 = mixU32(s1);
+  const s3 = mixU32(s2);
+  const scanRegion = (cx: number, cy: number, cz: number): [number, number, number, number] | undefined => {
+    prog.actions.populate_chart(cx, cy, cz);
+    let best: [number, number, number, number] | undefined;
+    let bestScore = -1;
+    const limit = Math.min(160, ChartNodes.len);
+    for (let i = 0; i < limit; i++) {
+      const sx = ChartNodes.sx[i] ?? 0;
+      const sy = ChartNodes.sy[i] ?? 0;
+      const sz = ChartNodes.sz[i] ?? 0;
+      if (sx === 0 && sy === 0 && sz === 0) continue;
+      if ((ChartNodes.alpha[i] ?? 0) < 0.25) continue;
+      const count = ChartNodes.planet_count[i] ?? 0;
+      const binary = ((ChartNodes.flags[i] ?? 0) >> 4) & 1;
+      for (let slot = 0; slot < count; slot++) {
+        const dna = prog.actions.chart_dna(i, slot);
+        const geology = dna & 7;
+        if (geology === 7 || geology === 5) continue; // skip gas giants and airless cratered rocks
+        const liquid = (dna >> 3) & 7;
+        const rings = (dna >> 6) & 1;
+        const liquidScore = liquid === 1 || liquid === 2 ? 3.0 : liquid === 4 || liquid === 3 ? 2.2 : 1.0;
+        const jitter = (mixU32(seed ^ Math.imul(i + 1, 0x45d9f3b) ^ slot) / 0xffffffff) * 2.4;
+        const score = liquidScore + (rings ? 2.4 : 0) + (binary ? 1.0 : 0) + jitter;
+        if (score > bestScore) {
+          bestScore = score;
+          best = [sx, sy, sz, slot];
+        }
+      }
+    }
+    return best;
+  };
+  const cx = ((s1 & 0x3ffff) - 0x20000) | 0;
+  const cy = ((s2 % 7) - 3) | 0;
+  const cz = ((s3 & 0x3ffff) - 0x20000) | 0;
+  return scanRegion(cx === 0 && cy === 0 && cz === 0 ? 17 : cx, cy, cz)
+    ?? scanRegion(((s1 % 63) - 31) || 13, 0, ((s3 % 63) - 31) || -9)
+    ?? [16, 0, -2, 1];
+}
+
+export function resolveInitialAddress(prog: HullProgram, search: string): {
+  address: [number, number, number, number];
+  pose?: ExactPose;
+  invalid: boolean;
+} {
+  if (search === "" || search === "?") {
+    return { address: pickHomeAddress(prog, resolveHomeSeed()), invalid: false };
+  }
+  const parsed = readPoseAddress(search);
+  if (parsed) return { address: parsed.address, pose: parsed.pose, invalid: false };
+  return { address: pickHomeAddress(prog, resolveHomeSeed()), invalid: true };
+}
+
 export type Command =
   | "map"
   | "warp"
-  | "reset"
   | "scan";
 
 const commands = new Map<string, Command>([
   ["KeyM", "map"],
-  ["KeyR", "reset"],
   ["KeyC", "scan"],
 ]);
 
@@ -580,24 +734,10 @@ export function connectControls(
   help: (open?: boolean) => void,
   refreshHud: () => void,
   unlockAudio?: (signal: AbortSignal, tables: HullProgram["tables"]) => void,
+  isPaused?: () => boolean,
 ) {
   const { Helm, Flight, MapState, ChartNodes } = prog.tables;
   const actions = prog.actions;
-
-  function likeCurrentWorld() {
-    const slot = Flight.home[0] ?? -1;
-    if (slot < 0 || slot >= 24) return false;
-    const scout = scouts.get(prog) ?? createScout();
-    scout.like(worldDNA(prog.tables, slot));
-    scouts.set(prog, scout);
-    ChartNodes.flags[0] = (ChartNodes.flags[0] ?? 0) & 65535;
-    return true;
-  }
-
-  function getScoutMatch(index = MapState.selected_idx[0] ?? 0) {
-    updateScout(prog);
-    return Math.max(0, ((ChartNodes.flags[index] ?? 0) >>> 16) - 1) / 254;
-  }
   const wakeAudio = () => unlockAudio?.(signal, prog.tables);
   function lockBody(slot: number) {
     wakeAudio();
@@ -609,7 +749,7 @@ export function connectControls(
   const flightKeys = new Set([
     "KeyW", "KeyS", "KeyA", "KeyD",
     "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
-    "ShiftLeft", "ShiftRight", "Space",
+    "ShiftLeft", "ShiftRight", "Space", "ControlLeft", "ControlRight",
   ]);
   const options = { signal };
   const pointers = new Map<number, { x: number; y: number; distance: number; pan: boolean }>();
@@ -620,22 +760,26 @@ export function connectControls(
 
   function axes() {
     const keyRight = Number(held.has("KeyD") || held.has("ArrowRight")) - Number(held.has("KeyA") || held.has("ArrowLeft"));
-    const keyUp = Number(held.has("KeyW") || held.has("ArrowUp")) - Number(held.has("KeyS") || held.has("ArrowDown"));
+    const keyForward = Number(held.has("KeyW") || held.has("ArrowUp"));
+    const keyBrake = Number(held.has("KeyS") || held.has("ArrowDown"));
     if (MapState.open[0] === 1) {
       MapState.pan[0] = keyRight;
       MapState.pan[1] = 0;
-      MapState.pan[2] = -keyUp;
+      MapState.pan[2] = -(keyForward - keyBrake);
       Helm.thrust[0] = 0;
       Helm.strafe[0] = 0;
+      Helm.lift[0] = 0;
       Helm.boost[0] = 0;
       Helm.brake[0] = 0;
       return;
     }
-    const boosting = touchCruise || held.has("ShiftLeft") || held.has("ShiftRight");
-    Helm.thrust[0] = boosting && keyUp >= 0 ? Math.max(keyUp, 1) : keyUp;
+    const boosting = (touchCruise || held.has("ShiftLeft") || held.has("ShiftRight")) && !keyBrake;
+    const keyLift = Number(held.has("Space")) - Number(held.has("ControlLeft") || held.has("ControlRight"));
+    Helm.thrust[0] = boosting ? Math.max(keyForward, 1) : keyForward;
     Helm.strafe[0] = keyRight;
+    Helm.lift[0] = keyBrake ? 0 : keyLift;
     Helm.boost[0] = Number(boosting);
-    Helm.brake[0] = Number(held.has("Space"));
+    Helm.brake[0] = keyBrake;
   }
 
   function setTouchStick(x: number, y: number) {
@@ -680,24 +824,27 @@ export function connectControls(
     axes();
   };
 
-  function visit() {
+  function visit(initial = false) {
     release();
-    const address = readAddress(location.search);
-    if (!address) {
-      notify("Invalid address. Returning to origin.");
-      actions.visit(0, 0, 0, 0);
-      refreshHud();
-      return;
-    }
-    actions.visit(...address);
-    if (Flight.home[0] !== address[3]) {
-      notify(address[3] >= 24 ? "Companion unavailable. Showing the last star." :
-        address[3] >= 8 ? "Moon unavailable. Showing the planet instead." : "Planet out of range. Showing the outermost planet.");
+    const { address, pose, invalid } = resolveInitialAddress(prog, location.search);
+    if (invalid) notify("Invalid address. Returning to your home world.");
+    const { System } = prog.tables;
+    const alreadyHere = initial
+      && System.sx[0] === address[0]
+      && System.sy[0] === address[1]
+      && System.sz[0] === address[2]
+      && Flight.home[0] === address[3];
+    if (!alreadyHere) {
+      applyResolvedAddress(prog, address, pose);
+      if (!invalid && Flight.home[0] !== address[3]) {
+        notify(address[3] >= 24 ? "Companion unavailable. Showing the last star." :
+          address[3] >= 8 ? "Moon unavailable. Showing the planet instead." : "Planet out of range. Showing the outermost planet.");
+      }
     }
     refreshHud();
   }
-  visit();
-  window.addEventListener("popstate", visit, options);
+  visit(true);
+  window.addEventListener("popstate", () => visit(false), options);
   window.addEventListener("blur", release, options);
 
   function warpTo(sx: number, sy: number, sz: number, slot: number) {
@@ -710,10 +857,7 @@ export function connectControls(
 
   function command(input: Command) {
     wakeAudio();
-    if (input === "reset") {
-      release();
-      actions.visit(0, 0, 0, 0);
-    } else if (input === "map") {
+    if (input === "map") {
       const opening = (MapState.open[0] ?? 0) === 0;
       if (opening && document.pointerLockElement === canvas) document.exitPointerLock();
       actions.set_map_open(opening ? 1 : 0);
@@ -736,7 +880,10 @@ export function connectControls(
   }
 
   window.addEventListener("keydown", (ev) => {
-    if (ev.ctrlKey || ev.altKey || ev.metaKey) return;
+    if (isPaused?.()) return;
+    if (ev.altKey || ev.metaKey) return;
+    const isCtrlKey = ev.code === "ControlLeft" || ev.code === "ControlRight";
+    if (ev.ctrlKey && !isCtrlKey && !flightKeys.has(ev.code)) return;
     if (ev.target instanceof HTMLInputElement) return;
     if (ev.code === "Tab" && actions.system_pips() !== 0 && !Helm.drive[0]) {
       ev.preventDefault();
@@ -810,7 +957,7 @@ export function connectControls(
     }
     actions.take_control();
     const t = Helm.throttle[0] ?? 0.4;
-    Helm.throttle[0] = Math.max(-0.25, Math.min(1.0, t - ev.deltaY * 0.0008));
+    Helm.throttle[0] = Math.max(0.0, Math.min(1.0, t - ev.deltaY * 0.0008));
   }, { signal, passive: false });
 
   canvas.addEventListener("contextmenu", (ev) => {
@@ -928,5 +1075,5 @@ export function connectControls(
     if (document.pointerLockElement === canvas) document.exitPointerLock();
   }, { once: true });
 
-  return { command, warpTo, lockBody, wakeAudio, setTouchStick, setTouchCruise, tick, likeCurrentWorld, getScoutMatch };
+  return { command, warpTo, lockBody, wakeAudio, setTouchStick, setTouchCruise, tick };
 }

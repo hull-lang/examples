@@ -2,26 +2,27 @@
 
 [Fly Wayfarer](https://hull-lang.github.io/examples/wayfarer/) · [Ice ridges](https://hull-lang.github.io/examples/wayfarer/?w=a5881Oo) · [Lava fields](https://hull-lang.github.io/examples/wayfarer/?w=aJ881Mk) · [Pulsar](https://hull-lang.github.io/examples/wayfarer/?w=co481MI)
 
-![Low orbit over snow-capped fjords, turquoise seas, clouds, and sweeping planetary rings in Wayfarer](public/og.png)
+![Lava rivers wind through dark mountains beneath a blue-white star and sweeping planetary rings in Wayfarer](public/og.png)
 
-You start 245 m above the fjord on Meridian-1. Drag or click to steer 360°, fly straight into the waves to dive underwater, hold **Shift** to boost across space, or press **M** to open the 3D Spiral Galaxy Map.
+Every browser starts on its own random home planet (persisted locally via `localStorage`), or opens any shared `?w=` world & exact-view link directly. Drag or click to steer 360°, fly straight into the waves to dive underwater, hold **Shift** to boost across space, press **P** for a clean HUD-free screenshot, or press **M** to open the 3D Spiral Galaxy Map.
 
 ## Flight deck
 
 | Input | Action |
 | --- | --- |
 | Drag or click / Esc | Steer 360° / release pointer |
-| W A S D or Arrows / Scroll | Move, strafe, and throttle |
+| W A D or Arrows / Scroll | Forward, strafe, and throttle |
+| S or Down Arrow | Brake smoothly to hover (0 m/s) |
+| Space / Ctrl | Move vertically up / down |
 | Shift | Boost (afterburner / supercruise / interstellar) |
-| Space | Flight brake. Hold until the ship hovers |
 | Click pip / Tab | Lock the next visible body in this system |
 | C | Scan local system planets |
 | M | Open or close the galaxy map |
-| H | Toggle photo mode (hides HUD and map inspector) |
-| R | Reset to the first planet at the origin |
+| P | Save a clean HUD-free PNG screenshot |
+| H | Toggle photo mode (hides HUD; click camera icon or press P to capture) |
 | ? | Show or hide the controls |
 
-On touch devices, flight shows a left-thumb **camera joystick** (360° steering), right-thumb **Scan** and **Map** buttons, a **Cruise** toggle (continuous boost/supercruise), and multi-touch canvas steering.
+On touch devices, flight shows a compact left-thumb **camera joystick** (360° steering), right-thumb **Scan**, **Map**, **Camera**, **Share**, **Photo mode**, and **Mute** buttons, a **Cruise** toggle (continuous boost/supercruise), and multi-touch canvas steering. Click **Share** to copy a link preserving your exact planet location and camera angle.
 
 To fly to another star, head away from the planet and hold **Shift** (or toggle **Cruise** on touch). Above six body radii of altitude, centre a star in the sight. The teal reticle and name identify the target. Keep thrust on for automatic braking as the system resolves. Steer or strafe to leave the approach. The speed limit rises to four light-years per second between systems.
 
@@ -93,11 +94,11 @@ The [Jeans parameter](https://sseh.uchicago.edu/doc/Catling_and_Kasting_ch_5.pdf
 
 [Habitability](src/sim/biosphere.hull) combines a smooth three-dimensional galactic field with available solvent, insolation, tides, gas retention and magnetic shielding. The four outcomes are bare minerals, microbial crust, flora or reefs, and complex fauna. Open liquid, usable land and atmospheric lift gate sea, land and sky independently. These are habitat classifications. They drive the survey data, surface colours and weather. The renderer draws terrain, water, skies and particles directly. The [distribution check](scripts/check-universe-stats.mjs) samples 8,192 non-origin sectors across all 512 offsets of the field lattice. It checks phase boundaries, evaporation, cloud cover, weather, habitability, orbital positions and latent samples against double-precision calculations. The [results](qa/universe-stats.json) separate planets and moons and include all seven inhabited niche combinations and the eight mineral palettes.
 
-The planet decoder uses [eight-dimensional shell samples](src/shared/sampling.hull) of radius 1.5–2.2. Integer R₂ steps stratify successive body slots. Each body starts with `bio_seed` equal to its physical `key`. Changing `Bodies.bio_seed` refreshes the habitat flags, pigments, surf and spore fronts. The physical key keeps the geology and orbits fixed. The offline sequence stays unchanged when the seeds match. The planet network has 32 outputs for terrain, material response, water, weather, aurora and sound. [The scout](src/scout.ts) keeps a session-local centroid of liked worlds. The map ranks each system by its closest match. It samples remote orbits directly and estimates aurora, weather and biodiversity from the trained climate averages. The controller exposes `likeCurrentWorld()` and `getScoutMatch(index)`. Omit the index to read the selected system.
+The planet decoder uses [eight-dimensional shell samples](src/shared/sampling.hull) of radius 1.5–2.2. Integer R₂ steps stratify successive body slots. Each body starts with `bio_seed` equal to its physical `key`. Changing `Bodies.bio_seed` refreshes the habitat flags, pigments, surf and spore fronts. The physical key keeps the geology and orbits fixed. The offline sequence stays unchanged when the seeds match. The planet network has 32 outputs for terrain, material response, water, weather, aurora and sound.
 
-[Arrivals](src/sim/arrival.hull) rank candidate views once. A jump scores candidates over the final 65 ticks at the predicted crossing time. The renderer bakes at most 416 terrain tiles per frame, starting with the visible tiles. For a fixed arrival view the atlas is ready in one to three frames. `bun run test:arrivals` compares each staged terrain sample against a single GPU dispatch. Clear skies skip cloud integration. Dry terrain skips the wave transforms. [The pilot](src/sim/pilot_nn.hull) samples seven terrain rays per guided tick and steers skims and dives inside the existing clearance limits. To learn from a manual input, call `record_pilot_sample()` before `step(dt)`, then `clone_pilot_step()` once. The example, smoothed features and adapted output weights are part of the rollback snapshot. A fresh visit restores the trained weights.
+[Arrivals](src/sim/arrival.hull) rank candidate views once. A jump scores candidates over the final 65 ticks at the predicted crossing time. The renderer bakes at most 416 terrain tiles per frame, starting with the visible tiles. For a fixed arrival view the atlas is ready in one to three frames. `bun run test:arrivals` compares each staged terrain sample against a single GPU dispatch. Clear skies skip cloud integration. Dry terrain skips the wave transforms. [The arrival-glide pilot](src/sim/pilot_nn.hull) samples seven terrain rays per tick during initial arrival skims inside the existing clearance limits until manual takeover.
 
-The offline trainers regenerate packed Hull weights from fixed seeds. The planet trainer also updates the scout’s climate averages. The pilot and vista checks use separate training and evaluation sectors. The fuzzer evolves control inputs across cliffs, coronas, waterlines, moon transfers, cloud decks and signed sector boundaries. It replays every flight and compares both the slab hash and the full bytes.
+The offline trainers regenerate packed Hull weights from fixed seeds. The pilot and vista checks use separate training and evaluation sectors. The fuzzer evolves control inputs across cliffs, coronas, waterlines, moon transfers, cloud decks and signed sector boundaries. It replays every flight and compares both the slab hash and the full bytes.
 
 ```sh
 node ../scripts/run-hull.mjs node scripts/train-planet-vae.mjs

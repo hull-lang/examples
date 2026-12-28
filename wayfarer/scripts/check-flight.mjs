@@ -3,11 +3,11 @@ import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
 import { loadEngine } from "./load-engine.mjs";
 import { checkCruise } from "./check-cruise.mjs";
-import { checkSound, checkScout } from "./check-observers.mjs";
+import { checkSound } from "./check-observers.mjs";
 import { checkWorlds } from "./check-worlds.mjs";
 
 const engine = await loadEngine();
-const { createProgram, HULL_TUNE_SPACES, encodeAddress, readAddress, instruments, systemName, connectControls, inspectChartNode, pickChartNode } = engine;
+const { createProgram, HULL_TUNE_SPACES, encodeAddress, encodePoseAddress, readAddress, readPoseAddress, applyResolvedAddress, resolveHomeSeed, pickHomeAddress, resolveInitialAddress, instruments, systemName, connectControls, inspectChartNode, pickChartNode } = engine;
 const prog = await createProgram();
 const { actions, tables } = prog;
 const { Orbits, Flight: f, Helm: h, System: s, Bodies: b, Patches: p, ChartNodes: nodes, MapState: map } = tables;
@@ -127,40 +127,21 @@ assert(viewCounts.has(128) && viewCounts.has(320));
 actions.reset();
 assert.deepEqual(slab, initial);
 console.log("Verified byte-identical departure surveys and exact hyperdrive handoffs");
-const pilot = tables.Pilot;
-actions.take_control();
-h.pan[0] = 0.014;
-h.tilt[0] = -0.007;
-h.throttle[0] = 0.65;
 const checkpoint = slab.slice();
-function cloneManeuver() {
-  actions.record_pilot_sample();
-  assert.equal(pilot.recorded[0], 1);
-  const error = () => Array.from(pilot.target, (target, j) => {
-    const score = pilot.sample.reduce((sum, v, i) => sum + v * pilot.weights[1072 + j * 16 + i], pilot.weights[1136 + j]);
-    return Math.abs(target - Math.tanh(score));
-  });
-  const before = error();
-  actions.step(dt);
-  actions.clone_pilot_step();
-  assert(error().every((value, i) => value < before[i]), "Each output must learn from the saved example");
-  assert.equal(pilot.recorded[0], 0);
-  const hash = actions.hull_slab_hash();
-  actions.clone_pilot_step();
-  assert.equal(actions.hull_slab_hash(), hash, "Reused a consumed sample");
+function skimReplay() {
   actions.toggle_tour();
   advance(2);
   return actions.hull_slab_hash();
 }
-const adapted = cloneManeuver();
+const guided = skimReplay();
 const replay = slab.slice();
 slab.set(checkpoint);
-assert.equal(cloneManeuver(), adapted);
+assert.equal(skimReplay(), guided);
 assert.deepEqual(slab, replay);
 actions.reset();
 assert.equal(actions.hull_slab_hash(), resetHash);
 assert.deepEqual(slab, initial);
-console.log("Verified live pilot cloning, hidden state, bit-exact replay and reset");
+console.log("Verified arrival-glide pilot state, bit-exact replay and reset");
 assert.equal(Orbits.layout, "aosoa4");
 assert.equal(Orbits.blockStride, 96);
 assert.deepEqual(readAddress(""), [0, 0, 0, 0]);
@@ -552,16 +533,17 @@ for (const x of [0, 2]) {
   }
 }
 for (const slot of [24, 25]) {
-  for (const reverse of [false, true]) {
+  for (const descend of [false, true]) {
     // Sector 121 has a wide detached binary (M dwarf + A companion).
     actions.visit(121, 0, 0, slot);
     const r = b.radius[slot];
     actions.take_control();
     f.height[0] = r * 0.35;
-    f.forward.set(f.normal.map(v => reverse ? v : -v));
-    f.up.set(f.tangent);
-    h.throttle[0] = reverse ? -0.25 : 1;
-    h.boost[0] = Number(!reverse);
+    f.forward.set(descend ? f.tangent : f.normal.map(v => -v));
+    f.up.set(descend ? f.normal : f.tangent);
+    h.throttle[0] = descend ? 0 : 1;
+    h.lift[0] = descend ? -1 : 0;
+    h.boost[0] = Number(!descend);
     f.speed[0] = 0;
     let minimum = Infinity, peakHeat = 0;
     for (let i = 0; i < 1440; i++) {
@@ -576,12 +558,12 @@ for (const slot of [24, 25]) {
       }
       checkFrame();
     }
-    assert(minimum < (reverse ? 0.061 : 0.08) && peakHeat > 0.99);
-    if (reverse) assert(f.heat[0] > 0.99);
+    assert(minimum < (descend ? 0.061 : 0.08) && peakHeat > 0.99);
+    if (descend) assert(f.heat[0] > 0.99);
     else assert(f.heat[0] < 0.02, "Ship failed to cool on exit");
   }
 }
-console.log("Verified binary transfers, thermal skims, boost, reverse, cooling and links");
+console.log("Verified binary transfers, thermal skims, boost, vertical descent, cooling and links");
 
 // Test i32 wrap in both directions, independently of the current solar phase.
 for (let lane = 0; lane < 3; lane++) {
@@ -861,7 +843,7 @@ for (const [sector, slot, minGrade, n] of [
   const len = Math.hypot(n[0], n[2]);
   const uphill = [-n[2] / len, 0, n[0] / len];
   const across = [uphill[2] * n[1], -len, -uphill[0] * n[1]];
-  for (const direction of ["forward", "strafe", "reverse"]) {
+  for (const direction of ["forward", "strafe"]) {
     actions.visit(sector, 0, 0, slot);
     actions.take_control();
     const bed = actions.surface_height(slot, ...n);
@@ -872,10 +854,10 @@ for (const [sector, slot, minGrade, n] of [
     f.height[0] = bed + 0.06;
     f.normal.set(n);
     f.up.set(n);
-    f.forward.set(direction === "strafe" ? across : direction === "forward" ? uphill : uphill.map(v => -v));
+    f.forward.set(direction === "strafe" ? across : uphill);
     f.tangent.set(f.forward);
     f.speed[0] = direction === "forward" ? 0.13 : 0;
-    h.throttle[0] = direction === "forward" ? 1 : direction === "reverse" ? -0.25 : 0;
+    h.throttle[0] = direction === "forward" ? 1 : 0;
     h.boost[0] = Number(direction === "forward");
     h.strafe[0] = Number(direction === "strafe");
     actions.step(0);
@@ -888,7 +870,7 @@ for (const [sector, slot, minGrade, n] of [
     checkFrame();
   }
 }
-console.log("Verified forward, sideways and reverse clearance on 8 steep reef, mountain and lunar slopes");
+console.log("Verified forward and sideways clearance on 8 steep reef, mountain and lunar slopes");
 
 // Verify solid moon collision & seamless gravity-well handoff (no phasing through moons!)
 actions.reset();
@@ -961,7 +943,6 @@ const controls = connectControls(prog, canvas, controller.signal, assert.fail, a
     assert(!signal.aborted);
     audioUnlocks++;
   });
-await checkScout(engine, prog, controls);
 const fire = (el, name, values) => el.dispatchEvent(Object.assign(new Event(name), values));
 const down = (code) => fire(window, "keydown", { code });
 const up = (code) => fire(window, "keyup", { code });
@@ -1020,10 +1001,81 @@ assert(h.pan[0] > pan1 && h.tilt[0] > tilt1, "Non-primary touch finger must stee
 fire(canvas, "pointerup", { ...steerDown, clientX: 460, clientY: 260 });
 controls.setTouchCruise(false);
 assert.equal(h.boost[0] + h.thrust[0], 0);
+// S brakes smoothly to 0 m/s without reversing; Space moves vertically up, Ctrl moves vertically down.
 down("KeyS");
-advance(2);
-assert(f.speed[0] < 0, "Reverse thrust did not engage");
+advance(1.5);
+assert.equal(f.speed[0], 0, "S must brake cleanly to 0 without reversing");
+assert.equal(h.brake[0], 1);
+up("KeyS");
+const hBeforeLift = f.height[0];
+down("Space");
+advance(0.6);
+assert(f.up_speed[0] > 0 && f.height[0] > hBeforeLift + 0.02, "Space must move vertically up");
+up("Space");
+const hAfterUp = f.height[0];
+fire(window, "keydown", { code: "ControlLeft", ctrlKey: true });
+advance(0.6);
+assert(f.up_speed[0] < 0 && f.height[0] < hAfterUp - 0.01, "Ctrl must move vertically down");
+fire(window, "keyup", { code: "ControlLeft", ctrlKey: false });
+down("KeyS");
+advance(0.6);
+assert.equal(Math.hypot(f.speed[0], f.side_speed[0], f.up_speed[0]), 0, "S must brake vertical motion to 0");
+up("KeyS");
+// R key is removed: pressing KeyR must NOT reset or alter the active world.
+const beforeR = instruments(prog).query;
+const speedBeforeR = f.speed[0];
 down("KeyR");
+assert.equal(instruments(prog).query, beforeR, "KeyR must not reset the world");
+assert.equal(f.speed[0], speedBeforeR, "KeyR must not alter flight state");
+// Verify localStorage-persisted random home seed picks distinct scenic non-origin worlds per user.
+const homeStore = new Map();
+Object.defineProperty(window, "localStorage", {
+  configurable: true,
+  value: {
+    getItem: (k) => homeStore.get(k) ?? null,
+    setItem: (k, v) => { homeStore.set(k, String(v)); },
+    removeItem: (k) => { homeStore.delete(k); },
+  },
+});
+const seed1 = resolveHomeSeed();
+assert(seed1 > 0 && homeStore.get("wayfarer.home.seed") === String(seed1), "Home seed must persist in localStorage");
+assert.equal(resolveHomeSeed(), seed1, "Reload must reuse persisted home seed");
+const home1 = pickHomeAddress(prog, seed1);
+assert.deepEqual(pickHomeAddress(prog, seed1), home1, "Same seed must resolve the exact same home planet");
+assert(!(home1[0] === 0 && home1[1] === 0 && home1[2] === 0), "Random home must not default to origin");
+const initialEmpty = resolveInitialAddress(prog, "");
+assert.deepEqual(initialEmpty.address, home1);
+assert.equal(initialEmpty.invalid, false);
+actions.visit(...home1);
+assert.notEqual(b.climate[home1[3]], 7, "Random home planet must not be a gas giant");
+assert.notEqual(b.climate[home1[3]], 5, "Random home planet must not be an airless rock");
+const home2 = pickHomeAddress(prog, (seed1 ^ 0x5bd1e995) >>> 0 || 42);
+assert.notDeepEqual(home2, home1, "Different localStorage seeds should land on different starting planets");
+// Verify exact-pose share link round-trips location, altitude, orientation, and solar clock bit-for-bit.
+actions.visit(...home1);
+actions.take_control();
+f.height[0] = 1.425;
+f.time[0] = 37.5;
+h.pan[0] = 0.25;
+h.tilt[0] = -0.18;
+advance(0.15);
+const expectedNormal = [...f.normal];
+const expectedForward = [...f.forward];
+const expectedUp = [...f.up];
+const expectedHeight = f.height[0];
+const expectedTime = f.time[0];
+const poseQuery = encodePoseAddress(prog);
+const decodedPose = readPoseAddress(poseQuery);
+assert(decodedPose && decodedPose.pose, "Pose share link must decode exact pose");
+assert.deepEqual(decodedPose.address, home1);
+actions.visit(0, 0, 0, 0);
+applyResolvedAddress(prog, decodedPose.address, decodedPose.pose);
+assert(Math.hypot(f.normal[0] - expectedNormal[0], f.normal[1] - expectedNormal[1], f.normal[2] - expectedNormal[2]) < 1e-6, "Shared pose must restore exact surface normal");
+assert(Math.hypot(f.forward[0] - expectedForward[0], f.forward[1] - expectedForward[1], f.forward[2] - expectedForward[2]) < 1e-6, "Shared pose must restore exact camera forward");
+assert(Math.hypot(f.up[0] - expectedUp[0], f.up[1] - expectedUp[1], f.up[2] - expectedUp[2]) < 1e-6, "Shared pose must restore exact camera up");
+assert.equal(f.height[0], expectedHeight, "Shared pose must restore exact altitude");
+assert.equal(f.time[0], expectedTime, "Shared pose must restore exact solar clock");
+actions.visit(0, 0, 0, 0);
 actions.dive_ocean();
 advance(5.5);
 assert.equal(f.submerged[0], 1);
@@ -1136,7 +1188,7 @@ controls.warpTo(-17, 10, -7, 1);
 advance(3.6);
 assert.deepEqual(readAddress(instruments(prog).query), [-17, 10, -7, 1]);
 checkFrame();
-down("KeyR");
+actions.visit(0, 0, 0, 0);
 fire(canvas, "pointerdown", pointer);
 fire(canvas, "pointermove", move);
 assert(h.pan[0] < 0 && h.tilt[0] < 0);
@@ -1145,13 +1197,13 @@ for (let i = 0; i < 1200; i++) {
   checkFrame();
 }
 assert(f.altitude[0] < 0.1);
-down("Space");
+down("KeyS");
 assert.equal(h.brake[0], 1);
 advance(0.5);
 assert.equal(h.drive[0] + h.throttle[0], 0);
 assert.equal(instruments(prog).sector, "0,0,0");
-assert.equal(Math.hypot(f.speed[0], f.side_speed[0], ...f.velocity), 0);
-up("Space");
+assert.equal(Math.hypot(f.speed[0], f.side_speed[0], f.up_speed[0], ...f.velocity), 0);
+up("KeyS");
 down("KeyM");
 actions.populate_chart(-127, 149, 49);
 down("Enter");
@@ -1195,7 +1247,7 @@ advance(4.7);
 assert.equal(instruments(prog).sector, "-123,148,46");
 assert.equal(instruments(prog).name, chartedSystem.planets[0].name);
 console.log("Selected, surveyed and reached charted system", chartedSystem.starName);
-down("KeyR");
+actions.visit(0, 0, 0, 0);
 assert.equal(instruments(prog).query, encodeAddress(0, 0, 0, 0));
 
 // Brake against held inputs and verify a stable hover after key release.
@@ -1218,22 +1270,23 @@ for (const [slot, altitude] of [[0, 0.245], [0, -0.04], [0, 75], [3, 0.6], [24, 
   down("KeyW");
   advance(0.15);
   assert(f.side_speed[0] < 0 && f.speed[0] > 0);
-  const moving = Math.hypot(f.speed[0], f.side_speed[0]);
-  down("Space");
+  const moving = Math.hypot(f.speed[0], f.side_speed[0], f.up_speed[0]);
+  down("KeyS");
   actions.step(dt);
-  const slowing = Math.hypot(f.speed[0], f.side_speed[0]);
+  const slowing = Math.hypot(f.speed[0], f.side_speed[0], f.up_speed[0]);
   assert(slowing > 0 && slowing < moving);
   advance(0.6);
-  assert.equal(Math.hypot(f.speed[0], f.side_speed[0], ...f.velocity), 0);
+  assert.equal(Math.hypot(f.speed[0], f.side_speed[0], f.up_speed[0], ...f.velocity), 0);
   const stopped = [...f.normal, ...f.remainder, f.height[0]];
   up("KeyW");
   up("KeyA");
-  up("Space");
+  up("KeyS");
   advance(0.5);
   assert.deepEqual([...f.normal, ...f.remainder, f.height[0]], stopped);
   assert.equal(h.brake[0] + h.drive[0], 0);
 }
-down("KeyR");
+actions.visit(0, 0, 0, 0);
+actions.populate_chart(0, 0, 0);
 
 // Take off from the fjord with the actual input handlers. Aim at a
 // visible red giant using whole-pixel drags, without setting the pose.
@@ -1278,7 +1331,7 @@ assert.equal(instruments(prog).query, location.search);
 assert(refreshes > 1);
 const beforeAbort = audioUnlocks;
 controller.abort();
-down("KeyR");
+down("KeyM");
 assert.equal(audioUnlocks, beforeAbort);
 assert.equal(instruments(prog).query, location.search);
 window.close();
