@@ -1,0 +1,205 @@
+use "./search.hull"
+
+// Lane zero carries the previous winner through a full live retest.
+// Only this lane writes visual events and interpolated world transforms.
+fn display_trial() {
+  let truck = i32(Joints.cap) / 16
+  Transforms.len = u32(truck + 1)
+  for j in 0..truck {
+    Transforms.pos_x[j] = Joints.x[j]
+    Transforms.pos_y[j] = Joints.y[j]
+  }
+  Transforms.pos_x[truck] = Trial.x[0]
+  Transforms.pos_y[truck] = Trial.y[0]
+  Transforms.roll[truck] = Trial.angle[0]
+  Transforms.pitch[truck] = Trial.wheel[0]
+}
+
+pub action enable_swarm() {
+  Lab.run[0] = Run.Champion
+}
+
+// Seek a newly certified bridge to the same playback time. Resetting the
+// truck on every improvement would pin it at the start of the course.
+fn play_graph(tick: i32) {
+  let old_price = Trial.cost[0]
+  let old_count = wrapping_add(Trial.members[0], Trial.broken[0])
+  Lab.bays[0] = 2 * clamp(i32(ceil(Lab.gap[0] / 6.0)), 5, 12)
+  load_graph()
+  rig_graph()
+  if Brain.updates[0] != Lab.edition[0] {
+    Lab.saved[0] = old_price - Trial.cost[0]
+    Lab.dropped[0] = wrapping_sub(old_count, Trial.members[0])
+    Lab.edition[0] = Brain.updates[0]
+    Lab.shown_distance[0] = Brain.distance[0]
+    Lab.shown_verdict[0] = Brain.verdict[0]
+  }
+  Lab.stage[0] = Round.Testing
+  Lab.lap[0] = 0
+  Lab.elapsed[0] = 0.0
+  let dt = Clock.sim_dt[0]
+  let limit = clamp(tick, 0, 2048)
+  for f in 0..limit {
+    if Trial.drive[0] != Drive.Rolling and Trial.drive[0] != Drive.Falling {
+      break
+    }
+    simulate_batch(dt, 1)
+    Lab.lap[0] = wrapping_add(Lab.lap[0], 1)
+    Lab.elapsed[0] = Lab.elapsed[0] + dt
+  }
+  // Historical breaks are already reflected in the deformed graph.
+  core_clear_frame_events()
+  display_trial()
+  core_snapshot_transforms()
+}
+
+// Always compare to the bridge on stage. Small savings and distance gains
+// accumulate across proposals. Broken stock is still part of its topology.
+fn milestone() -> bool {
+  if Lab.edition[0] == u32(0) {
+    return true
+  }
+  if Brain.updates[0] == Lab.edition[0] {
+    return false
+  }
+  if Brain.verdict[0] == Drive.Across and Lab.shown_verdict[0] != Drive.Across {
+    return true
+  }
+  if Brain.verdict[0] == Drive.OverBudget and Lab.shown_verdict[0] != Drive.OverBudget {
+    return true
+  }
+  let passed = Brain.verdict[0] == Drive.Across or Brain.verdict[0] == Drive.OverBudget
+  if Brain.distance[0] >= Lab.shown_distance[0] + 0.08 or (passed and Brain.price[0] <= Trial.cost[0] * 0.96) {
+    return true
+  }
+  if Brain.frame[0] != Trial.frame[0] or (Brain.tower[0] > 0.0) != (Trial.tower[0] > 0.0) or (Brain.pylon[0] > 0.0) != (Trial.pylon[0] > 0.0) {
+    return true
+  }
+  for j in 0..144 {
+    if Beams.stock[j] != Brain.material[j] {
+      return true
+    }
+    if Beams.stock[j] != Member.Empty and (Beams.a[j] != Brain.from[j] or Beams.b[j] != Brain.to[j]) {
+      return true
+    }
+  }
+  return false
+}
+
+// Idle laps keep their rest graph even when Brain has a newer gauge edit.
+// An explicit Replay always takes the most recent certified champion.
+fn restart_lap() {
+  if milestone() or Brain.updates[0] == Lab.edition[0] {
+    play_graph(0)
+    return
+  }
+  reset_vehicle(0)
+  for n in 0..65 {
+    Joints.x[n] = Joints.rest_x[n]
+    Joints.y[n] = Joints.rest_y[n]
+    Joints.vx[n] = 0.0
+    Joints.vy[n] = 0.0
+    Joints.fx[n] = 0.0
+  }
+  for j in 0..144 {
+    Beams.kind[j] = Beams.stock[j]
+  }
+  rig_graph()
+  Lab.lap[0] = 0
+  Lab.elapsed[0] = 0.0
+  Lab.stage[0] = Round.Testing
+  display_trial()
+  core_snapshot_transforms()
+}
+
+// The host copies just the Brain slab from the search instance. The live
+// clock, environment, controls, previous run and particle stream stay local.
+fn receive_round(size: i32, filter: bool) {
+  let count = clamp(size, 1, 1920)
+  let first = Lab.tested[0] == u32(0)
+  if not first {
+    Lab.generation[0] = wrapping_add(Lab.generation[0], 1)
+  }
+  Lab.tested[0] = wrapping_add(Lab.tested[0], u32(count))
+  Lab.best[0] = max(Lab.best[0], Brain.distance[0])
+  let crossed = Brain.verdict[0] == Drive.Across
+  if not crossed {
+    Lab.failures[0] = wrapping_add(Lab.failures[0], 1)
+  }
+  let passed = crossed or Brain.verdict[0] == Drive.OverBudget
+  Lab.fitness[0] = rating(Brain.distance[0], Brain.price[0], Lab.budget[0], Lab.gap[0], passed)
+  Lab.history[Lab.samples[0] & 31] = Lab.fitness[0]
+  Lab.samples[0] = wrapping_add(Lab.samples[0], 1)
+  if Brain.updates[0] != Lab.edition[0] {
+    if filter and not milestone() {
+      return
+    }
+    let breakthrough = crossed and Lab.shown_verdict[0] != Drive.Across
+    // The first certified physical crossing is useful even over cap.
+    // Let the player see that bridge before the first affordable version.
+    if not breakthrough and not (filter and passed) and Lab.stage[0] == Round.Disturbed and (Trial.broken[0] > 0 or Trial.drive[0] == Drive.Falling) {
+      return
+    }
+    if not breakthrough and Lab.stage[0] == Round.Solved {
+      return
+    }
+    let moving = Trial.drive[0] == Drive.Rolling or Trial.drive[0] == Drive.Falling
+    let resume = Lab.stage[0] == Round.Testing and (moving or not first)
+    play_graph(select(0, Lab.lap[0], resume))
+  }
+}
+
+pub action publish_round(size: i32) {
+  receive_round(size, false)
+}
+
+pub action publish_checkpoint(size: i32) {
+  receive_round(size, true)
+}
+
+fn playback(dt: f32) {
+  if Lab.stage[0] == Round.Solved {
+    if Lab.golf[0] == Golf.Keep {
+      Trial.finished[0] = Trial.finished[0] + dt
+      if Trial.finished[0] > 0.55 {
+        restart_lap()
+      }
+    }
+    return
+  }
+  Lab.lap[0] = wrapping_add(Lab.lap[0], 1)
+  Lab.elapsed[0] = Lab.elapsed[0] + dt
+  if Trial.drive[0] != Drive.Across and Trial.drive[0] != Drive.OverBudget {
+    simulate_batch(dt, 1)
+  } else {
+    Trial.finished[0] = Trial.finished[0] + dt
+  }
+  display_trial()
+  if Lab.tested[0] == u32(0) {
+    // At 16× the first crash can finish before the first GPU batch.
+    // Replay the founder, without awarding a win or advancing the search.
+    if Trial.finished[0] >= 0.55 {
+      Lab.bays[0] = 2 * clamp(i32(ceil(Lab.gap[0] / 6.0)), 5, 12)
+      if Lab.origin[0] == Origin.Refit {
+        load_graph()
+      } else {
+        construct(0)
+      }
+      rig_graph()
+      Lab.lap[0] = 0
+      Lab.elapsed[0] = 0.0
+      Lab.stage[0] = Round.Testing
+      display_trial()
+      core_snapshot_transforms()
+    }
+    return
+  }
+  if Trial.finished[0] >= 0.55 {
+    restart_lap()
+    return
+  }
+  if Lab.stage[0] != Round.Disturbed and Trial.drive[0] == Drive.Across and within_budget(0) {
+    Lab.stage[0] = Round.Solved
+    Lab.crossings[0] = wrapping_add(Lab.crossings[0], 1)
+  }
+}

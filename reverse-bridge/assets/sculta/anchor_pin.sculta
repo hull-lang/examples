@@ -1,0 +1,8 @@
+# Load cell, slotted square gusset, locking hex nut and illuminated retaining collar.
+plate = box(1.125,0.24,1.125) | bevel(all,0.09) | mat("mount",color=(0.181,0.233,0.294),metallic=0.61,roughness=0.37)
+bolts = cyl(0.077,0.118,axis=y,segs=6,at=(-0.403,-0.142,-0.403)) | array(2,(0.806,0,0)) | array(2,(0,0,0.806)) | mat("bolts",color=(0.738,0.798,0.817),metallic=0.86,roughness=0.285)
+barrel = cyl(0.491,0.463,axis=y,segs=16,at=(0,-0.239,0)) | mat("hoist",color=(0.951,0.404,0.034),metallic=0.34,roughness=0.38)
+ring = torus(0.427,0.064,segs=24,rings=8) | rot(90,0,0) | move(0,-0.487,0) | mat("signal",color=(1,0.848,0.28),emissive=(1,0.67,0.124))
+washer = cyl(0.339,0.068,axis=y,segs=20,at=(0,-0.488,0)) | mat("washer",color=(0.107,0.166,0.226),metallic=0.62,roughness=0.25)
+nut = cyl(0.235,0.14,axis=y,segs=6,at=(0,-0.56,0)) | mat("nut",color=(0.802,0.862,0.9),metallic=0.84,roughness=0.32)
+bore = cyl(0.112,0.025,axis=y,segs=12,at=(0,-0.632,0)) | mat("socket",color=(0.096,0.166,0.215),metallic=0.42,roughness=0.55)

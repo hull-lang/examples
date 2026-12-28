@@ -1,0 +1,35 @@
+// Canonical 5-layer Hull game workspace configuration.
+// Enforces acyclic `.hull` imports, data-only content definitions, per-module line guardrails,
+// and workspace-scoped engine table capacities without forking `@hull-lang/engine`.
+// Note: `src/assets/` and `src/host/` are TypeScript layers governed by `tsconfig.json` and `AGENTS.md`.
+config {
+  strict: true
+
+  // Give the CLI time to compare all six SIMD variants on a full crossing.
+  tune { enabled: true, budget_ms: 2000 }
+
+  packages {
+    "@hull-lang/engine": "./node_modules/@hull-lang/engine"
+  }
+
+  lint {
+    // Default-on monolith guardrail (emits W_FILE_TOO_LARGE). Set to 0 to disable.
+    max_file_lines: 500
+  }
+
+  capacities {
+    Transforms: 66
+    Colliders: 16
+    Contacts: 16
+    VfxSpawns: 256
+    DebugDraws: 32
+    SurfaceMaterials: 8
+    VfxParticles: 2048
+  }
+
+  layers {
+    layer content { dir: "src/content", allow: ["@hull-lang/engine", "self"], data_only: true }
+    layer sim { dir: "src/sim", allow: ["@hull-lang/engine", "content", "self"] }
+    layer render { dir: "src/render", allow: ["@hull-lang/engine", "content", "sim", "self"] }
+  }
+}

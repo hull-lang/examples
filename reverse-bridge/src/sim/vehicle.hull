@@ -1,0 +1,255 @@
+use "@hull-lang/engine/core/physics.hull"
+use "./indices.hull"
+use "./forces.hull"
+
+// One tire contact per axle in the longitudinal section. The road moves with
+// both endpoint masses, so relative damping and traction act in both directions.
+fn road_contact(candidate: i32, local_x: f32, local_y: f32, radius: f32, c: f32, s: f32, wheel: bool) {
+  let p = clamp(candidate, 0, 15)
+  let half = Lab.gap[0] * 0.5
+  let rx = local_x * c - local_y * s
+  let ry = local_x * s + local_y * c
+  let x = Trial.x[p] + rx
+  let y = Trial.y[p] + ry
+  let mut top = select(0.0, Lab.rise[0], x > 0.0)
+  let mut nx: f32 = 0.0
+  let mut ny: f32 = 1.0
+  let mut u: f32 = 0.0
+  let mut edge_idx = -1
+  let mut road_vx: f32 = 0.0
+  let mut road_vy: f32 = 0.0
+  let mut mu = SurfaceMaterials.friction[1]
+
+  if x > -half and x < half {
+    for i in 0..clamp(Lab.bays[0], 10, 24) {
+      let beam = p * (i32(Beams.cap) / 16) + i
+      if Beams.kind[beam] != Member.Deck {
+        continue
+      }
+      let a = clamp(Beams.a[beam], 0, i32(Joints.cap) - 1)
+      let b = clamp(Beams.b[beam], 0, i32(Joints.cap) - 1)
+      if x >= Joints.x[a] and x <= Joints.x[b] {
+        let dx = Joints.x[b] - Joints.x[a]
+        let dy = Joints.y[b] - Joints.y[a]
+        let len = sqrt(dx * dx + dy * dy)
+        if dx > 0.05 and len > 0.05 {
+          edge_idx = beam
+          nx = -dy / len
+          ny = dx / len
+          u = (x - Joints.x[a]) / dx
+          top = Joints.y[a] + dy * u
+          road_vx = Joints.vx[a] * (1.0 - u) + Joints.vx[b] * u
+          road_vy = Joints.vy[a] * (1.0 - u) + Joints.vy[b] * u
+          mu = SurfaceMaterials.friction[2]
+          break
+        }
+      }
+    }
+    if edge_idx < 0 {
+      return
+    }
+  }
+  // A bumper can catch a torn edge after the chassis clears it. The
+  // upper surface cannot kick a wreck up from underneath the panel.
+  if Trial.drive[p] == Drive.Falling and select(y, Trial.y[p], edge_idx < 0) < top {
+    return
+  }
+
+  let penetration = radius - (y - top) * ny
+  if penetration <= 0.0 or penetration > 0.6 {
+    return
+  }
+  let vx = Trial.vx[p] - Trial.spin[p] * ry - road_vx
+  let vy = Trial.vy[p] + Trial.spin[p] * rx - road_vy
+  let vn = vx * nx + vy * ny
+  let vt = vx * ny - vy * nx
+  let normal = tire_load(penetration, vn, Lab.mass[0])
+  let powered = wheel and Trial.drive[p] == Drive.Rolling
+  let cruise = approach_speed(Lab.gap[0], Lab.rise[0], Lab.rules[0] == Rules.Code)
+  let traction = tire_friction(vt, half + (1.54 + axle_reach(Lab.mass[0])) - Trial.x[p], cruise, Lab.mass[0], wheel, powered, mu * normal)
+  let fx = normal * nx + traction * ny
+  let fy = normal * ny - traction * nx
+  Trial.fx[p] = Trial.fx[p] + fx
+  Trial.fy[p] = Trial.fy[p] + fy
+  Trial.torque[p] = Trial.torque[p] + rx * fy - ry * fx
+  if wheel and normal > 0.0 {
+    Trial.contacts[p] = wrapping_add(Trial.contacts[p], 1)
+  }
+  if edge_idx >= 0 {
+    let member = clamp(edge_idx, 0, i32(Beams.cap) - 1)
+    let slot = clamp(member - beam_base(p), 0, 23)
+    // Moment directly under a point load F on a simply supported deck.
+    // Take the governing axle when both share the same road panel.
+    let moment = normal * u * (1.0 - u) * Beams.rest[member]
+    Beams.moment[slot] = max(Beams.moment[slot], moment)
+    // Accumulate in probe order. Each panel contributes one net force
+    // per end to the joint gather, just as in pull_links on the GPU.
+    let k = slot * 4
+    Beams.reaction[k] = Beams.reaction[k] - fx * (1.0 - u)
+    Beams.reaction[k + 1] = Beams.reaction[k + 1] - fy * (1.0 - u)
+    Beams.reaction[k + 2] = Beams.reaction[k + 2] - fx * u
+    Beams.reaction[k + 3] = Beams.reaction[k + 3] - fy * u
+  }
+}
+
+// The entire rolling and airborne envelope collides with the cap and shaft.
+// A landing on concrete cannot count as tire contact with the road.
+fn pier_contact(candidate: i32, rx: f32, ry: f32, radius: f32) {
+  let p = clamp(candidate, 0, 15)
+  let x = Trial.x[p] + rx
+  let y = Trial.y[p] + ry
+  for i in 0..3 {
+    if Lab.pier_depth[i] <= 0.0 {
+      continue
+    }
+    let t = Lab.pier_t[i]
+    let dx = x - (t - 0.5) * Lab.gap[0]
+    let top = t * Lab.rise[0] - Lab.pier_depth[i]
+    let dy = y - top
+    if dy >= radius or abs(dx) >= radius + 1.72 {
+      continue
+    }
+    // Width follows the haunch, tapered stone column and footing.
+    let h = clamp(-dy / (top - Lab.river[0]), 0.0, 1.0)
+    let width = pier_width(h)
+    let edge = abs(dx) - width
+    let side = select(1.0, -1.0, dx < 0.0)
+    let mut nx = select(0.0, side, edge > dy)
+    let mut ny = select(1.0, 0.0, edge > dy)
+    let dist = pier_distance(edge, dy)
+    let depth = radius - dist
+    if edge > 0.0 and dy > 0.0 {
+      nx = side * edge / dist
+      ny = dy / dist
+    }
+    if depth <= 0.0 {
+      continue
+    }
+    let vx = Trial.vx[p] - Trial.spin[p] * ry
+    let vy = Trial.vy[p] + Trial.spin[p] * rx
+    let normal = pier_normal(depth, vx * nx + vy * ny)
+    let drag = pier_drag(normal, vy * nx - vx * ny)
+    let fx = Lab.mass[0] * (normal * nx + drag * ny)
+    let fy = Lab.mass[0] * (normal * ny - drag * nx)
+    Trial.fx[p] = Trial.fx[p] + fx
+    Trial.fy[p] = Trial.fy[p] + fy
+    Trial.torque[p] = Trial.torque[p] + rx * fy - ry * fx
+    Trial.drive[p] = Drive.Falling
+    Trial.contacts[p] = 0
+  }
+}
+
+fn roll(candidate: i32, dt: f32) {
+  let p = clamp(candidate, 0, 15)
+  let mass = Lab.mass[0]
+  let gap = Lab.gap[0]
+  let half = gap * 0.5
+  let c = cos(Trial.angle[p])
+  let s = sin(Trial.angle[p])
+  Trial.fx[p] = 0.0
+  Trial.fy[p] = -9.81 * mass
+  Trial.torque[p] = 0.0
+  Trial.contacts[p] = 0
+  let wheels = clamp(axles(mass), 2, 3)
+  let raw_probes = select(wheels, 6, Trial.drive[p] == Drive.Falling or c < 0.86)
+  let probes = clamp(raw_probes, 2, 6)
+  for probe in 0..probes {
+    road_contact(p, probe_x(mass, probe), probe_y(mass, probe), probe_radius(mass, probe), c, s, probe < wheels)
+  }
+  if Lab.pier_depth[0] + Lab.pier_depth[1] + Lab.pier_depth[2] > 0.0 {
+    for k in 0..3 {
+      let offset = body_offset(mass, k)
+      pier_contact(p, offset * c, offset * s, body_radius(mass, k))
+    }
+    for k in 0..wheels {
+      let lx = probe_x(mass, k)
+      let ly = -axle_drop(mass)
+      pier_contact(p, lx * c - ly * s, lx * s + ly * c, tire_radius(mass))
+    }
+  }
+  Trial.vx[p] = Trial.vx[p] + Trial.fx[p] / mass * dt
+  Trial.vy[p] = Trial.vy[p] + Trial.fy[p] / mass * dt
+  Trial.spin[p] = Trial.spin[p] + Trial.torque[p] / pitch_inertia(mass) * dt
+  Trial.angle[p] = Trial.angle[p] + Trial.spin[p] * dt
+  Trial.wheel[p] = Trial.wheel[p] - Trial.vx[p] * dt / tire_radius(mass)
+  Trial.x[p] = Trial.x[p] + Trial.vx[p] * dt
+  Trial.y[p] = Trial.y[p] + Trial.vy[p] * dt
+
+  let x = Trial.x[p]
+  let y = Trial.y[p]
+  let crossing = clamp(0.5 + x / gap, 0.0, 1.0)
+  let height = y - Lab.rise[0] * crossing
+  let free = Lab.rules[0] == Rules.Any
+  // A flight starts when all axles lose contact. Keep pitch, velocity and
+  // spring compression on touchdown. A roof or pier hit never powers a tire.
+  if Trial.contacts[p] == 0 and abs(x) < half {
+    Trial.route[p] = Route.Jump
+    if free {
+      Trial.drive[p] = Drive.Falling
+    }
+  }
+  if free and Trial.drive[p] == Drive.Falling and Trial.contacts[p] > 0 and c > 0.65 and y > Lab.river[0] + 0.65 {
+    Trial.drive[p] = Drive.Rolling
+  }
+  if Trial.drive[p] == Drive.Rolling and ((not free and height < -0.8) or c < 0.25) {
+    Trial.drive[p] = Drive.Falling
+    Trial.still[p] = 0.0
+  }
+  if Trial.drive[p] == Drive.Falling {
+    // Rebound from the far rock face, including the nose impact moment.
+    let side = select(-1.0, 1.0, x > 0.0)
+    let face = select(0.0, Lab.rise[0], x > 0.0)
+    if abs(x) > half - (axle_reach(mass) + 0.14) and y < face {
+      Trial.x[p] = side * (half - (axle_reach(mass) + 0.14))
+      if Trial.vx[p] * side > 0.0 {
+        Trial.spin[p] = Trial.spin[p] * 0.93 - Trial.vx[p] * 0.27
+        Trial.vx[p] = Trial.vx[p] * -0.24
+      }
+    }
+    // A wreck can come to rest on a hanging span instead of reaching water.
+    if abs(Trial.vx[p]) + abs(Trial.vy[p]) + abs(Trial.spin[p]) < 0.5 {
+      Trial.still[p] = Trial.still[p] + dt
+      if Trial.still[p] > 0.6 {
+        Trial.drive[p] = Drive.Stranded
+      }
+    } else {
+      Trial.still[p] = 0.0
+    }
+    if y <= Lab.river[0] + 0.65 {
+      Trial.drive[p] = Drive.Submerged
+      if p == 0 {
+        push_vfx(u32(2), x, Lab.river[0], 0.0, Trial.vx[p], -Trial.vy[p], 0.0, 1.0, u32(0))
+      }
+    }
+    return
+  }
+  if Trial.contacts[p] > 0 and (free or height > -0.25) {
+    // Progress uses the trailing axle. An airborne chassis cannot win.
+    let trailing = x - axle_reach(mass) * c + axle_drop(mass) * s
+    Trial.progress[p] = max(Trial.progress[p], clamp(0.5 + trailing / gap, 0.0, 0.995))
+    if Trial.broken[p] == 0 {
+      Trial.intact[p] = Trial.progress[p]
+    }
+    let landed = select(c > 0.95 and abs(Trial.vx[p]) < 0.5, c > 0.8, free)
+    if trailing >= half + 0.35 and Trial.contacts[p] == wheels and landed {
+      if free or (Trial.route[p] == Route.Continuous and Trial.broken[p] == 0 and Trial.sag[p] < gap * 0.05) {
+        if within_budget(p) {
+          Trial.drive[p] = Drive.Across
+          Trial.progress[p] = 1.0
+        } else {
+          Trial.drive[p] = Drive.OverBudget
+        }
+      } else {
+        Trial.drive[p] = Drive.Stranded
+      }
+    }
+  }
+  if Trial.vx[p] < 0.5 {
+    Trial.still[p] = Trial.still[p] + dt
+    if Trial.still[p] > 0.6 {
+      Trial.drive[p] = Drive.Stranded
+    }
+  } else {
+    Trial.still[p] = 0.0
+  }
+}

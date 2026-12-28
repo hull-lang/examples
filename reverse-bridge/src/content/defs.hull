@@ -1,0 +1,24 @@
+use "@hull-lang/engine/core/surface.hull"
+
+enum Member {
+  Empty
+  Deck
+  Steel
+  Cable
+  Timber
+  Snapped
+}
+
+pub action populate_defs_game() {
+  // Tire contact with the approach and the steel-framed timber deck.
+  SurfaceMaterials.friction[1] = 0.92
+  SurfaceMaterials.friction[2] = 0.83
+  SurfaceMaterials.roughness[2] = 0.78
+  SurfaceMaterials.metallic[2] = 0.04
+  SurfaceMaterials.roughness[3] = 0.31
+  SurfaceMaterials.metallic[3] = 0.68
+  SurfaceMaterials.roughness[4] = 0.24
+  SurfaceMaterials.metallic[4] = 0.76
+  SurfaceMaterials.roughness[5] = 0.87
+  SurfaceMaterials.metallic[5] = 0.015
+}

@@ -1,0 +1,425 @@
+use "@hull-lang/engine/core/slab.hull"
+use "@hull-lang/engine/core/physics.hull"
+use "@hull-lang/engine/core/surface.hull"
+use "../content/defs.hull"
+use "./schema.hull"
+use "./playback.hull"
+
+fn launch() {
+  empty_parent()
+  start_trials()
+  display_trial()
+  core_snapshot_transforms()
+}
+
+fn clear_record() {
+  Lab.run[0] = Run.Population
+  Lab.origin[0] = Origin.Neural
+  Lab.crossings[0] = 0
+  Lab.edition[0] = u32(0)
+  Lab.shown_distance[0] = 0.0
+  Lab.shown_verdict[0] = Drive.Rolling
+  Lab.tested[0] = u32(0)
+  Lab.lap[0] = 0
+  Lab.saved[0] = 0.0
+  Lab.dropped[0] = 0
+  Lab.best[0] = 0.0
+  Lab.fitness[0] = 0.0
+  Lab.generation[0] = 1
+  Lab.samples[0] = 0
+  Lab.winner[0] = 0
+  Lab.failures[0] = 0
+  for j in 0..32 {
+    Lab.history[j] = 0.0
+  }
+}
+
+pub action reset_game(seed: u32, dt: f32) {
+  core_reset_slab(seed, clamp(dt, 0.001, 0.016666668))
+  core_init_surface_materials()
+  populate_defs_game()
+  Lab.len = u32(1)
+  Lab.gap[0] = 26.0
+  Lab.rise[0] = 1.0
+  Lab.mass[0] = 1.8
+  Lab.river[0] = -12.25
+  Lab.materials[0] = 7
+  Lab.rules[0] = Rules.Any
+  Lab.golf[0] = Golf.Keep
+  Lab.budget[0] = 0.0
+  Lab.deck_floor[0] = deck_floor()
+  for i in 0..3 {
+    Lab.pier_t[i] = 0.0
+    Lab.pier_depth[i] = 0.0
+  }
+  for i in 0..8 {
+    Lab.depth[i] = select(0.0, 3.4, i == 0 or i == 4)
+    Lab.inset[i] = 0.46
+  }
+  clear_record()
+  founders()
+  launch()
+}
+
+pub action retrain() {
+  clear_record()
+  founders()
+  launch()
+}
+
+pub action mutate() {
+  let generation = Lab.generation[0]
+  if Brain.updates[0] == u32(0) {
+    archive(0)
+  }
+  breed(0.32, false)
+  clear_record()
+  Lab.generation[0] = wrapping_add(generation, 1)
+  launch()
+}
+
+pub action replay() {
+  if Lab.run[0] == Run.Champion and Lab.tested[0] > u32(0) {
+    Lab.crossings[0] = 0
+    play_graph(0)
+  } else if Lab.stage[0] == Round.Solved {
+    launch()
+  }
+}
+
+fn disturb() {
+  clear_record()
+  if Brain.updates[0] == u32(0) {
+    archive(0)
+  }
+  if Trial.drive[0] == Drive.Across or Trial.drive[0] == Drive.Stranded or Trial.drive[0] == Drive.OverBudget {
+    // Keep the existing span and rest lengths, return the vehicle to the ramp.
+    Trial.drive[0] = Drive.Rolling
+    Trial.x[0] = -Lab.gap[0] * 0.5 - (1.49 + axle_reach(Lab.mass[0]))
+    Trial.y[0] = ride_height(Lab.mass[0])
+    Trial.vx[0] = approach_speed(Lab.gap[0], Lab.rise[0], Lab.rules[0] == Rules.Code)
+    Trial.vy[0] = 0.0
+    Trial.angle[0] = 0.0
+    Trial.spin[0] = 0.0
+    Trial.finished[0] = 0.0
+    Trial.still[0] = 0.0
+    Trial.progress[0] = 0.0
+    Trial.intact[0] = 0.0
+  }
+  Lab.stage[0] = Round.Disturbed
+  seats(0)
+  fit_piers()
+  display_trial()
+  core_snapshot_transforms()
+}
+
+pub action set_canyon(width: f32, height: f32, tons: f32) {
+  let gap = clamp(width, 16.0, 72.0)
+  let rise = clamp(height, -5.0, 5.0)
+  let mass = clamp(tons, 1.8, 16.0)
+  if gap != Lab.gap[0] or rise != Lab.rise[0] or mass != Lab.mass[0] {
+    Lab.gap[0] = gap
+    Lab.rise[0] = rise
+    if mass != Lab.mass[0] {
+      Trial.y[0] = Trial.y[0] + (ride_height(mass) - ride_height(Lab.mass[0])) * cos(Trial.angle[0])
+    }
+    Lab.mass[0] = mass
+    Lab.deck_floor[0] = deck_floor()
+    // Refit the stations in order when narrowing a gorge. Leave room for
+    // the bearing footings even at the minimum span.
+    let mut used = 0
+    let mut floor = 2.6
+    for k in 0..3 {
+      let mut index = -1
+      let mut nearest: f32 = 1.0
+      let mut remaining = 0
+      for i in 0..3 {
+        if Lab.pier_depth[i] > 0.0 and (used & (1 << i)) == 0 {
+          remaining += 1
+          if Lab.pier_t[i] < nearest {
+            index = i
+            nearest = Lab.pier_t[i]
+          }
+        }
+      }
+      if index < 0 {
+        break
+      }
+      let slot = clamp(index, 0, 2)
+      let x = clamp(nearest * gap, floor, gap - 2.6 - 3.8 * f32(remaining - 1))
+      Lab.pier_t[slot] = x / gap
+      Lab.pier_depth[slot] = min(Lab.pier_depth[slot], rise * x / gap - Lab.river[0] - 2.6)
+      floor = x + 3.8
+      used = used | (1 << slot)
+    }
+    disturb()
+  }
+}
+
+fn release_support(node: i32, head: i32) {
+  for i in 0..(i32(Beams.cap) / 16) {
+    if Beams.a[i] == node or Beams.a[i] == head or Beams.b[i] == node or Beams.b[i] == head {
+      if Beams.kind[i] != Member.Empty and Beams.kind[i] != Member.Snapped {
+        fracture(0, i)
+      }
+    }
+  }
+}
+
+pub action set_pin(slot: i32, inset: f32, depth: f32) {
+  if slot >= 0 and slot < 8 {
+    let d = select(0.0, clamp(abs(depth), 1.15, 6.35) * select(1.0, -1.0, depth < 0.0), depth != 0.0)
+    let offset = clamp(inset, 0.1, 1.38)
+    if d != Lab.depth[slot] or (d != 0.0 and offset != Lab.inset[slot]) {
+      let added = d != 0.0 and Lab.depth[slot] == 0.0
+      if d == 0.0 {
+        release_support(sockets() + slot, -1)
+      }
+      Lab.inset[slot] = offset
+      Lab.depth[slot] = d
+      disturb()
+      if added and Brain.updates[0] == u32(0) {
+        brace(0, slot)
+      }
+    }
+  }
+}
+
+pub action set_pillar(slot: i32, x: f32, y: f32) {
+  if slot >= 0 and slot < 3 {
+    let gap = Lab.gap[0]
+    let t = clamp(x / gap + 0.5, 2.6 / gap, 1.0 - 2.6 / gap)
+    let grade = t * Lab.rise[0]
+    let d = clamp(grade - y, 0.9, min(7.5, grade - Lab.river[0] - 2.6))
+    for i in 0..3 {
+      if i != slot and Lab.pier_depth[i] > 0.0 and abs(t - Lab.pier_t[i]) * gap < 3.799 {
+        return
+      }
+    }
+    if t != Lab.pier_t[slot] or d != Lab.pier_depth[slot] {
+      let added = Lab.pier_depth[slot] == 0.0
+      Lab.pier_t[slot] = t
+      Lab.pier_depth[slot] = d
+      disturb()
+      if added and Brain.updates[0] == u32(0) {
+        pier_braces(0, slot)
+      }
+    }
+  }
+}
+
+pub action remove_pillar(slot: i32) {
+  if slot >= 0 and slot < 3 {
+    if Lab.pier_depth[slot] > 0.0 {
+      release_support(sockets() + 8 + slot, sockets() + 13 + slot)
+      Lab.pier_t[slot] = 0.0
+      Lab.pier_depth[slot] = 0.0
+      disturb()
+    }
+  }
+}
+
+pub action clear_supports() {
+  for i in 0..8 {
+    set_pin(i, 0.46, 0.0)
+  }
+  for i in 0..3 {
+    remove_pillar(i)
+  }
+}
+
+pub action set_materials(mask: i32) {
+  if (mask & 7) == Lab.materials[0] {
+    return
+  }
+  Lab.materials[0] = mask & 7
+  for p in 0..16 {
+    if not cables_allowed() {
+      Trial.tower[p] = 0.0
+      Trial.pylon[p] = 0.0
+    }
+    for j in 0..(i32(Beams.cap) / 16) {
+      let i = p * (i32(Beams.cap) / 16) + j
+      let kind = Beams.kind[i]
+      if (kind == Member.Timber and not timber_allowed()) or (kind == Member.Steel and not steel_allowed()) or (kind == Member.Cable and not cables_allowed()) {
+        fracture(p, i)
+      }
+    }
+  }
+  disturb()
+}
+
+// Price and acceptance rules leave the old graph geometrically valid.
+// Retest it in the next batch. A terrain, load or stock edit clears this.
+fn reprice() {
+  let refit = Lab.tested[0] > u32(0) or Lab.origin[0] == Origin.Refit
+  disturb()
+  if refit {
+    Lab.origin[0] = Origin.Refit
+  }
+}
+
+pub action set_rules(mode: i32) {
+  if mode == 1 and Lab.rules[0] == Rules.Code {
+    Lab.rules[0] = Rules.Any
+  } else if mode == 0 and Lab.rules[0] == Rules.Any {
+    Lab.rules[0] = Rules.Code
+  } else {
+    return
+  }
+  Lab.deck_floor[0] = deck_floor()
+  reprice()
+}
+
+pub action set_golf(enabled: i32) {
+  Lab.golf[0] = Golf.Stop
+  if enabled != 0 {
+    Lab.golf[0] = Golf.Keep
+  }
+}
+
+pub action set_budget(dollars: f32) {
+  let limit = max(0.0, dollars)
+  if Lab.budget[0] != limit {
+    Lab.budget[0] = limit
+    for p in 0..16 {
+      if Trial.drive[p] == Drive.Across and not within_budget(p) {
+        Trial.drive[p] = Drive.OverBudget
+        Trial.progress[p] = 0.995
+      }
+    }
+    reprice()
+  }
+}
+
+fn score_trials() {
+  for p in 0..16 {
+    let crossing = Trial.progress[p]
+    let breaks = f32(Trial.broken[p])
+    let survival = select(0.0, 25.0, Trial.drive[p] == Drive.Across)
+    let reserve = 1.0 - min(1.0, Trial.peak[p])
+    // Reward distance before first yield. A wreck coasting over rubble
+    // should not trap selection in an unusable high-distance design.
+    let safe = Trial.intact[p] * 72.0
+    let cost = Trial.cost[p]
+    let cap = Lab.budget[0]
+    let excess = select(0.0, max(0.0, cost / max(cap, 1.0) - 1.0), cap > 0.0)
+    // Scale crossing credit smoothly by budget overshoot so bloated over-cap
+    // bridges always lose to leaner pruned bridges, while broken wrecks still
+    // never beat a near-complete crossing.
+    let progress_credit = (safe + crossing * 28.0) / (1.0 + 2.6 * excess)
+    let feasible = select(0.0, 12.0 * Trial.intact[p] * Trial.intact[p], cap > 0.0 and cost <= cap)
+    let score = progress_credit + survival + feasible + reserve * 4.0 - breaks * 0.28 - min(Trial.sag[p], 5.0) - cost * 0.00001 - 12.0 * excess
+    Trial.score[p] = score
+  }
+}
+
+fn select_parent() {
+  let mut winner = 0
+  let mut high = Trial.score[0]
+  for p in 0..16 {
+    let score = Trial.score[p]
+    if score > high {
+      high = score
+      winner = p
+    }
+    Lab.best[0] = max(Lab.best[0], Trial.progress[p])
+  }
+  Lab.winner[0] = clamp(winner, 0, 15)
+  Lab.fitness[0] = high
+  let slot = Lab.samples[0] & 31
+  Lab.history[slot] = high
+  Lab.samples[0] = wrapping_add(Lab.samples[0], 1)
+  if Trial.drive[0] == Drive.Across and within_budget(0) {
+    Lab.stage[0] = Round.Solved
+    return
+  }
+  Lab.failures[0] = wrapping_add(Lab.failures[0], 1)
+  archive(winner)
+  breed(0.145, true)
+  Lab.generation[0] = wrapping_add(Lab.generation[0], 1)
+  launch()
+}
+
+pub action step_tick() {
+  core_clear_frame_events()
+  core_snapshot_transforms()
+  Clock.tick[0] = wrapping_add(Clock.tick[0], u32(1))
+  let dt = Clock.sim_dt[0]
+  Clock.sim_time[0] = f32(Clock.tick[0]) * dt
+  if Lab.run[0] == Run.Champion {
+    playback(dt)
+    return
+  }
+  if Lab.stage[0] == Round.Solved {
+    return
+  }
+  Lab.elapsed[0] = Lab.elapsed[0] + dt
+  simulate_batch(dt, 16)
+  display_trial()
+
+  if Lab.stage[0] == Round.Disturbed {
+    if Trial.finished[0] >= 0.55 {
+      breed(0.17, true)
+      launch()
+    }
+    return
+  }
+
+  score_trials()
+  let mut complete = Trial.finished[0] > 0.55
+  for p in 1..16 {
+    if Trial.finished[p] <= 0.0 {
+      complete = false
+    }
+  }
+  if complete {
+    select_parent()
+  }
+}
+
+// Exercise a proposal, a deletion and live hot-swap inside the compiler's
+// byte-level rollback and reset-leak fixtures without relying on a GPU.
+fn scripted_graph() {
+  propose_graph(0)
+  evaluate_graph(900)
+  record_graph(0)
+  rank_graphs(1)
+  confirm_graph(1)
+  next_round()
+  enable_swarm()
+  publish_round(1)
+  play_graph(0)
+}
+
+pub action step_game_scripted() {
+  if Clock.tick[0] == u32(2) {
+    begin_search()
+    scripted_graph()
+  }
+  if Clock.tick[0] == u32(7) {
+    scripted_graph()
+  }
+  if Clock.tick[0] == u32(18) {
+    set_pin(0, 0.6, 3.65)
+  }
+  if Clock.tick[0] == u32(27) {
+    set_materials(5)
+    set_budget(31000.0)
+    set_pin(7, 0.46, -4.0)
+    set_pillar(1, -2.3, -2.2)
+  }
+  if Clock.tick[0] == u32(44) {
+    set_canyon(72.0, -2.0, 4.0)
+    retrain()
+  }
+  if Clock.tick[0] == u32(46) {
+    set_rules(0)
+    begin_search()
+    scripted_graph()
+  }
+  if Clock.tick[0] == u32(52) {
+    scripted_graph()
+  }
+  step_tick()
+}

@@ -1,0 +1,236 @@
+use "./supports.hull"
+use "./chassis.hull"
+
+fn clear_lane(candidate: i32) {
+  let lane = clamp(candidate, 0, 15)
+  let n = lane * (i32(Joints.cap) / 16)
+  let m = lane * (i32(Beams.cap) / 16)
+  for j in 0..(i32(Joints.cap) / 16) {
+    let idx = n + j
+    Joints.x[idx] = 0.0
+    Joints.y[idx] = 0.0
+    Joints.vx[idx] = 0.0
+    Joints.vy[idx] = 0.0
+    Joints.fx[idx] = 0.0
+    Joints.fy[idx] = 0.0
+    Joints.inv_mass[idx] = 0.0
+    if lane == 0 {
+      Joints.bearing_y[j] = -1000.0
+    }
+  }
+  for j in 0..(i32(Beams.cap) / 16) {
+    let idx = m + j
+    Beams.a[idx] = 0
+    Beams.b[idx] = 0
+    Beams.kind[idx] = Member.Empty
+    Beams.stock[idx] = Member.Empty
+    Beams.peak[idx] = 0.0
+    Beams.gauge[idx] = 0.0
+    Beams.k[idx] = 0.0
+    Beams.rest[idx] = 0.0
+    Beams.damping[idx] = 0.0
+    Beams.tension[idx] = 0.0
+    Beams.compression[idx] = 0.0
+    Beams.damage[idx] = 0.0
+    Beams.stress[idx] = 0.0
+  }
+
+  Trial.tower[lane] = 0.0
+  Trial.pylon[lane] = 0.0
+  reset_vehicle(lane)
+}
+
+fn reset_vehicle(candidate: i32) {
+  let lane = clamp(candidate, 0, 15)
+  Trial.x[lane] = -Lab.gap[0] * 0.5 - (1.49 + axle_reach(Lab.mass[0]))
+  Trial.y[lane] = ride_height(Lab.mass[0])
+  Trial.vx[lane] = approach_speed(Lab.gap[0], Lab.rise[0], Lab.rules[0] == Rules.Code)
+  Trial.vy[lane] = 0.0
+  Trial.angle[lane] = 0.0
+  Trial.spin[lane] = 0.0
+  Trial.wheel[lane] = 0.0
+  Trial.fx[lane] = 0.0
+  Trial.fy[lane] = 0.0
+  Trial.torque[lane] = 0.0
+  Trial.contacts[lane] = 0
+  Trial.drive[lane] = Drive.Rolling
+  Trial.route[lane] = Route.Continuous
+  Trial.still[lane] = 0.0
+  Trial.finished[lane] = 0.0
+  Trial.progress[lane] = 0.0
+  Trial.intact[lane] = 0.0
+  Trial.score[lane] = 0.0
+  Trial.sag[lane] = 0.0
+  Trial.peak[lane] = 0.0
+  Trial.stress[lane] = 0.0
+  Trial.members[lane] = 0
+  Trial.broken[lane] = 0
+  Trial.cost[lane] = 0.0
+  Trial.end_slot[lane] = 0
+}
+
+fn construct(candidate: i32) {
+  let lane = clamp(candidate, 0, 15)
+  let bays = clamp(Lab.bays[0], 10, 24)
+  let spacing = 1.0 / f32(bays)
+  let n = lane * (i32(Joints.cap) / 16)
+  let rise = Lab.rise[0]
+  let gap = Lab.gap[0]
+  clear_lane(lane)
+  seats(lane)
+  infer_bay(lane, 0.5)
+  let arch = select(-1.0, 1.0, Brain.output[7] > 0.32)
+  let crown = 0.28 * Brain.output[1]
+  let stays = Brain.output[6]
+  let truss = (timber_allowed() or steel_allowed()) and (not cables_allowed() or stays < 0.76)
+  Trial.frame[lane] = Frame.Truss
+  if not truss {
+    Trial.frame[lane] = Frame.Bare
+    if cables_allowed() {
+      Trial.frame[lane] = Frame.Suspended
+    }
+  }
+  if cables_allowed() {
+    if stays > 0.26 or not truss {
+      let min_stay = select(0.28, 0.05, Lab.budget[0] > 0.0)
+      let base_h = select(0.12, 0.09, Lab.budget[0] > 0.0)
+      Trial.tower[lane] = gap * (base_h + 0.12 * max(min_stay, stays))
+      Trial.cost[lane] = 1000.0 * Trial.tower[lane]
+    }
+    if Brain.output[11] > 0.16 or not truss {
+      Trial.pylon[lane] = 4.8 + 4.2 * max(0.0, Brain.output[11])
+    }
+    seats(lane)
+  }
+  let coarse = truss and Lab.budget[0] > 0.0 and Brain.output[5] < -0.18
+
+  // Ease steep grades into the flat abutments. A constant slope at the
+  // lip can launch both axles even on a perfectly rigid descending road.
+  let ease = clamp((abs(rise) / gap - 0.12) / 0.12, 0.0, 1.0)
+  for j in 1..bays {
+    let t = f32(j) * spacing
+    Joints.x[n + j] = (t - 0.5) * gap
+    // Paired parabolic vertical curves have constant curvature on each
+    // approach, spreading the crest load over several hinges.
+    let eased = select(2.0 * t * t, 1.0 - 2.0 * (1.0 - t) * (1.0 - t), t > 0.5)
+    let grade = t + ease * (eased - t)
+    Joints.y[n + j] = grade * rise + 4.0 * crown * t * (1.0 - t)
+    Joints.inv_mass[n + j] = 1.0
+  }
+
+  for j in 0..bays {
+    let t = (f32(j) + 0.5) * spacing
+    infer_bay(lane, t)
+    let deck = deck_area(Brain.output[2])
+    link(lane, j, j, j + 1, Member.Deck, deck)
+    if not truss {
+      if j > 0 and cables_allowed() {
+        suspend(lane, j)
+      }
+      continue
+    }
+    if coarse {
+      if (j & 1) == 1 {
+        continue
+      }
+      let t_pair = (f32(j) + 1.0) * spacing
+      let offset = 0.14 * spacing * Brain.output[1]
+      let curve = 0.44 + 2.24 * t_pair * (1.0 - t_pair)
+      let mut depth = max(1.05, 1.18 + gap * curve * (0.062 + 0.083 * Brain.output[0]))
+      if arch < 0.0 {
+        for k in 0..3 {
+          if Lab.pier_depth[k] > 0.0 {
+            let distance = abs(t_pair + offset - Lab.pier_t[k]) * gap
+            let clear = max(0.0, distance - 1.42 - gap * spacing)
+            depth = min(depth, Lab.pier_depth[k] - 0.36 + 0.61 * clear)
+          }
+        }
+      }
+      let web_node = bays + 1 + j
+      let joint = n + web_node
+      Joints.x[joint] = (t_pair + offset - 0.5) * gap
+      Joints.y[joint] = (t_pair + offset) * rise + arch * depth
+      let web = section(Brain.output[3])
+      let chord = section(Brain.output[4])
+      let diagonal = strut(Brain.output[8])
+      let rail = strut(Brain.output[9])
+      Joints.inv_mass[joint] = 1.0
+      link(lane, bays + 2 * j, j, web_node, diagonal, web)
+      link(lane, bays + 2 * j + 1, j + 2, web_node, diagonal, web)
+      if Brain.output[5] > -0.45 or (j > 0 and j < bays - 2) {
+        link(lane, bays + 2 * j + 2, j + 1, web_node, diagonal, web * 0.45)
+      }
+      if j >= 2 {
+        link(lane, 3 * bays - 1 + j, web_node - 2, web_node, rail, chord)
+      }
+      continue
+    }
+    let offset = 0.17 * spacing * Brain.output[1]
+    let curve = 0.44 + 2.24 * t * (1.0 - t)
+    let mut depth = max(0.95, 1.08 + gap * curve * (0.059 + 0.083 * Brain.output[0]))
+    if arch < 0.0 {
+      // Leave room above the concrete and steel shoes. Bound both web
+      // joints adjacent to a pier, then allow deeper webs into each span.
+      for k in 0..3 {
+        if Lab.pier_depth[k] > 0.0 {
+          let distance = abs(t + offset - Lab.pier_t[k]) * gap
+          let clear = max(0.0, distance - 1.42 - 0.5 * gap * spacing)
+          depth = min(depth, Lab.pier_depth[k] - 0.36 + 0.61 * clear)
+        }
+      }
+    }
+    let web_node = bays + 1 + j
+    let joint = n + web_node
+    Joints.x[joint] = (t + offset - 0.5) * gap
+    Joints.y[joint] = (t + offset) * rise + arch * depth
+    let web = section(Brain.output[3])
+    let chord = section(Brain.output[4])
+    let diagonal = strut(Brain.output[8])
+    let rail = strut(Brain.output[9])
+    Joints.inv_mass[joint] = 1.0
+    let density = Brain.output[5]
+    let keep_left = density > -0.66 or Lab.budget[0] <= 0.0
+    let keep_right = density > -0.38
+    if keep_left {
+      link(lane, bays + 2 * j, j, web_node, diagonal, web)
+    }
+    if keep_right {
+      link(lane, bays + 2 * j + 1, j + 1, web_node, diagonal, web)
+    }
+    let has_web = keep_left or keep_right
+    let prev_slot = clamp(beam_base(lane) + bays + 2 * (j - 1), 0, i32(Beams.cap) - 2)
+    let prev_web = j > 0 and (Beams.kind[prev_slot] != Member.Empty or Beams.kind[prev_slot + 1] != Member.Empty)
+    let keep_chord = Lab.budget[0] <= 0.0 or Brain.output[4] > -0.62
+    if j > 0 and has_web and prev_web and keep_chord {
+      link(lane, 3 * bays - 1 + j, web_node - 1, web_node, rail, chord)
+    }
+  }
+  for pin in 0..8 {
+    if Lab.depth[pin] != 0.0 {
+      brace(lane, pin)
+    }
+  }
+  for pier in 0..3 {
+    if Lab.pier_depth[pier] > 0.0 {
+      pier_braces(lane, pier)
+    }
+  }
+  if Trial.tower[lane] > 0.0 and truss {
+    bank_stays(lane, stays)
+  }
+
+}
+
+fn start_trials() {
+  // Even counts keep a centre joint. A deck panel spans at most three metres.
+  Lab.bays[0] = 2 * clamp(i32(ceil(Lab.gap[0] / 6.0)), 5, 12)
+  Trial.len = Trial.cap
+  Joints.len = Joints.cap
+  Beams.len = Beams.cap
+  Lab.elapsed[0] = 0.0
+  Lab.stage[0] = Round.Testing
+  for lane in 0..16 {
+    construct(lane)
+    weigh_graph(lane)
+  }
+}

@@ -1,0 +1,145 @@
+use "./materials.hull"
+
+// Keep fixed points in the current generation's layout during a live edit.
+// Changing a seat moves the load path without changing any spring rest length.
+fn seats(candidate: i32) {
+  let lane = clamp(candidate, 0, 15)
+  let bays = clamp(Lab.bays[0], 10, 24)
+  let n = lane * (i32(Joints.cap) / 16)
+  let first = n + 2 * bays + 1
+  let edge = 0.5 * Lab.gap[0]
+  let last = n + bays
+  Joints.x[n] = -edge
+  Joints.y[n] = 0.0
+  Joints.x[last] = edge
+  Joints.y[last] = Lab.rise[0]
+  for i in 0..8 {
+    let pin = first + i
+    let offset = edge + Lab.inset[i]
+    Joints.x[pin] = select(-offset, offset, i >= 4)
+    Joints.y[pin] = select(0.0, Lab.rise[0], i >= 4) - Lab.depth[i]
+  }
+  for i in 0..3 {
+    let cap = first + 8 + i
+    let t = Lab.pier_t[i]
+    let grade = Lab.rise[0] * t
+    Joints.x[cap] = (t - 0.5) * Lab.gap[0]
+    Joints.y[cap] = grade - Lab.pier_depth[i]
+    Joints.x[cap + 5] = Joints.x[cap]
+    Joints.y[cap + 5] = grade + Trial.pylon[lane]
+  }
+  for side in 0..2 {
+    let head = first + 11 + side
+    Joints.x[head] = select(-edge, edge, side == 1)
+    Joints.y[head] = select(0.0, Lab.rise[0], side == 1) + Trial.tower[lane]
+  }
+}
+
+fn brace(candidate: i32, socket: i32) {
+  let lane = clamp(candidate, 0, 15)
+  let pin = clamp(socket, 0, 7)
+  let bays = clamp(Lab.bays[0], 10, 24)
+  let other = pin >= 4
+  let reach = select(1, 2, abs(Lab.depth[pin]) > 4.0)
+  let j = select(reach, bays - reach, other)
+  infer_bay(lane, f32(j) * (1.0 / f32(bays)))
+  let area = 1.25 * section(Brain.output[3])
+  let start = braces() + pin * 2
+  let node = sockets() + pin
+  if Lab.depth[pin] < 0.0 and cables_allowed() {
+    if Lab.budget[0] <= 0.0 or Brain.output[10] > -0.58 {
+      link(lane, start, node, j, Member.Cable, area)
+    }
+    if Lab.budget[0] <= 0.0 or Brain.output[10] > -0.22 {
+      link(lane, start + 1, node, select(reach + 2, bays - reach - 2, other), Member.Cable, area)
+    }
+  } else {
+    let material = strut(Brain.output[8])
+    if Lab.budget[0] <= 0.0 or Brain.output[10] > -0.58 {
+      link(lane, start, node, j, material, area)
+    }
+    if Trial.frame[lane] == Frame.Truss and (Lab.budget[0] <= 0.0 or Brain.output[10] > -0.22) {
+      let mut target = select(bays + 1, 2 * bays, other)
+      let t_idx = clamp(joint_base(lane) + target, 0, i32(Joints.cap) - 1)
+      if Joints.inv_mass[t_idx] <= 0.0 and other and bays >= 2 {
+        target = 2 * bays - 1
+      }
+      let f_idx = clamp(joint_base(lane) + target, 0, i32(Joints.cap) - 1)
+      if Joints.inv_mass[f_idx] > 0.0 {
+        link(lane, start + 1, node, target, material, area)
+      }
+    }
+  }
+}
+
+fn pier_braces(candidate: i32, socket: i32) {
+  let lane = clamp(candidate, 0, 15)
+  let pier = clamp(socket, 0, 2)
+  let bays = clamp(Lab.bays[0], 10, 24)
+  let t = Lab.pier_t[pier]
+  let j = clamp(i32(t * f32(bays) + 0.5), 1, bays - 1)
+  infer_bay(lane, t)
+  let area = section(Brain.output[10]) + 0.45 * section(Brain.output[3])
+  let node = sockets() + 8 + pier
+  let start = braces() + 16 + 3 * pier
+  // A real bearing and two raking legs. Under a budget cap the network can
+  // drop redundant raking legs and outer pylon stays to cut material spend.
+  link(lane, start, node, j, strut(Brain.output[9]), area)
+  let rake = Lab.budget[0] <= 0.0 or Brain.output[10] > -0.24
+  if j > 1 and rake {
+    link(lane, start + 1, node, j - 1, strut(Brain.output[8]), area)
+  }
+  if j < bays - 1 and rake {
+    link(lane, start + 2, node, j + 1, strut(Brain.output[8]), area)
+  }
+  let tower = Trial.pylon[lane]
+  if tower > 0.0 {
+    Trial.cost[lane] = Trial.cost[lane] + 500.0 * (tower + Lab.pier_depth[pier])
+    if Trial.frame[lane] == Frame.Truss {
+      for k in 0..4 {
+        let road = j + select(k * 2 - 4, k * 2 - 2, k > 1)
+        let outer = k == 0 or k == 3
+        let keep_stay = Lab.budget[0] <= 0.0 or not outer or Brain.output[11] > 0.34
+        if road > 0 and road < bays and keep_stay {
+          link(lane, braces() + 35 + 4 * pier + k, node + 5, road, Member.Cable, area * 0.65)
+        }
+      }
+    }
+  }
+}
+
+// A suspended deck has a stay at each interior joint. Route to the nearest
+// available mast so that adding a pier can shorten a costly long cable fan.
+fn suspend(candidate: i32, road: i32) {
+  let lane = clamp(candidate, 0, 15)
+  let bays = clamp(Lab.bays[0], 10, 24)
+  let j = clamp(road, 1, bays - 1)
+  let t = f32(j) / f32(bays)
+  let mut head = select(11, 12, t > 0.5)
+  let mut nearest = min(t, 1.0 - t)
+  for i in 0..3 {
+    let dx = abs(t - Lab.pier_t[i])
+    if Lab.pier_depth[i] > 0.0 and dx < nearest {
+      nearest = dx
+      head = 13 + i
+    }
+  }
+  infer_bay(lane, t)
+  if Lab.budget[0] <= 0.0 or Brain.output[5] > -0.52 or (j & 1) == 1 {
+    link(lane, bays + j - 1, sockets() + head, j, Member.Cable, section(Brain.output[3]))
+  }
+}
+
+fn bank_stays(candidate: i32, area: f32) {
+  let lane = clamp(candidate, 0, 15)
+  let bays = clamp(Lab.bays[0], 10, 24)
+  let max_count = clamp(bays / 4, 2, 5)
+  let count = select(max_count, clamp(i32(f32(max_count) * clamp(0.45 + area, 0.35, 1.0) + 0.5), 1, max_count), Lab.budget[0] > 0.0)
+  for side in 0..2 {
+    for k in 0..count {
+      let reach = (k + 1) * bays / (2 * count + 1)
+      let j = select(reach, bays - reach, side == 1)
+      link(lane, braces() + 25 + 5 * side + k, sockets() + 11 + side, j, Member.Cable, area)
+    }
+  }
+}

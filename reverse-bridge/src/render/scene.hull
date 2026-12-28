@@ -1,0 +1,240 @@
+use "@hull-lang/engine/core/scene/uniforms.hull"
+
+gpu hull Vertices[32768] {
+  pos: [32768]Vec4
+  nrm: [32768]Vec4
+  albedo: [32768]Vec4
+  pbr: [32768]Vec4
+}
+
+// Five vec4s per instanced draw. The affine columns also carry translation.
+gpu hull Objects[30720] {
+  data: [30720]Vec4
+}
+
+// Depth32float is copied directly into this GPU-only slab after the sun pass.
+gpu hull SunDepth[1] {
+  z: [4194304]f32
+}
+
+uniform hull SunFrame[1] {
+  impact: Vec4
+  light_vp: Mat4
+  options: Vec4
+  piers: Vec4
+}
+
+@varying
+struct VsOut {
+  @builtin(position) clip_pos: Vec4
+  @location(0) world: Vec3
+  @location(1) normal_metal: Vec4
+  @location(2) color_rough: Vec4
+  @location(3) emission: Vec3
+  @location(4) sun: Vec3
+}
+
+@shared
+fn film(x: Vec3, exposure: f32) -> Vec3 {
+  let r = max(x, Vec3(0.0)) * exposure
+  return clamp((r * (r * 2.51 + Vec3(0.03))) / (r * (r * 2.43 + Vec3(0.59)) + Vec3(0.14)), Vec3(0.0), Vec3(1.0))
+}
+
+@shared
+fn spin_z(v: Vec3, c: f32, s: f32) -> Vec3 {
+  return Vec3(c * v.x - s * v.y, s * v.x + c * v.y, v.z)
+}
+
+@vertex
+fn vs_main(
+  @builtin(vertex_index) vi: u32,
+  @builtin(instance_index) ii: u32,
+  u: SceneUniforms,
+  sun: SunFrame,
+  m: Vertices,
+  obj: Objects,
+) -> VsOut {
+  let i = min(ii, u32(6143)) * u32(5)
+  let vertex_index = min(vi, u32(32767))
+  let ex = obj.data[i]
+  let ey = obj.data[i + u32(1)]
+  let ez = obj.data[i + u32(2)]
+  let paint = obj.data[i + u32(3)]
+  let opts = obj.data[i + u32(4)]
+  let vertex = m.pos[vertex_index]
+  let surface = m.pbr[vertex_index]
+  let base = m.albedo[vertex_index]
+  let mut p = vertex.xyz
+  let mut n = m.nrm[vertex_index].xyz
+  if vertex.w != 0.0 {
+    // Position and normal padding carry the axle pivot for this wheel.
+    let center = Vec3(vertex.w, m.nrm[vertex_index].w, 0.0)
+    let s = sin(opts.z)
+    let c = cos(opts.z)
+    p = center + spin_z(p - center, c, s)
+    n = spin_z(n, c, s)
+  }
+  let origin = Vec3(ex.w, ey.w, ez.w)
+  let wp = origin + ex.xyz * p.x + ey.xyz * p.y + ez.xyz * p.z
+  let wn = normalize(
+    ex.xyz * (n.x / dot(ex.xyz, ex.xyz)) +
+    ey.xyz * (n.y / dot(ey.xyz, ey.xyz)) +
+    ez.xyz * (n.z / dot(ez.xyz, ez.xyz))
+  )
+  let metal = select(surface.w, opts.y, opts.y >= 0.0)
+  let rough = select(base.w, opts.x, opts.x >= 0.0)
+  let albedo = base.rgb * paint.rgb
+  let glow = surface.xyz + albedo * paint.w
+  let sc = sun.light_vp * Vec4(wp, 1.0)
+  return VsOut(
+    u.view_proj * Vec4(wp, 1.0), wp, Vec4(wn, metal),
+    Vec4(albedo, rough), glow, sc.xyz
+  )
+}
+
+@gpu_fn
+fn sun_sample(zbuf: SunDepth, xy: Vec2, z: f32) -> f32 {
+  let x = u32(clamp(xy.x, 0.0, 2047.0))
+  let y = u32(clamp(xy.y, 0.0, 2047.0))
+  let value = zbuf.z[(y * u32(2048) + x) & u32(4194303)]
+  return smoothstep(-0.00018, 0.00018, value - z)
+}
+
+@gpu_fn
+fn daylight(zbuf: SunDepth, uvz: Vec3, ndl: f32) -> f32 {
+  let edge = max(abs(uvz.x), abs(uvz.y))
+  if edge > 1.0 or ndl <= 0.0 {
+    return 1.0
+  }
+  let p = (uvz.xy * Vec2(0.5, -0.5) + Vec2(0.5)) * 2048.0 - Vec2(0.5)
+  let q = floor(p)
+  let t = fract(p)
+  let z = uvz.z - 0.00026 - 0.00063 * (1.0 - ndl)
+  let a = sun_sample(zbuf, q, z)
+  let b = sun_sample(zbuf, q + Vec2(1.0, 0.0), z)
+  let c = sun_sample(zbuf, q + Vec2(0.0, 1.0), z)
+  let d = sun_sample(zbuf, q + Vec2(1.0), z)
+  let coverage = mix(mix(a, b, t.x), mix(c, d, t.x), t.y)
+  return mix(coverage, 1.0, smoothstep(0.9, 1.0, edge))
+}
+
+@fragment
+fn fs_main(fin: VsOut, u: SceneUniforms, sun: SunFrame, zbuf: SunDepth) -> Vec4 {
+  let albedo = fin.color_rough.xyz
+  let metal = fin.normal_metal.w
+  let rough = clamp(fin.color_rough.w, 0.17, 1.0)
+  let n = normalize(fin.normal_metal.xyz)
+  let v = normalize(u.cam_pos_time.xyz - fin.world)
+  let l = normalize(u.key_dir_intensity.xyz)
+  let h = normalize(l + v)
+  let ndv = max(0.001, dot(n, v))
+  let ndl = max(0.0, dot(n, l))
+  let ndh = max(0.0, dot(n, h))
+  let vdh = max(0.0, dot(v, h))
+  let lit = daylight(zbuf, fin.sun, ndl)
+
+  // GGX, Schlick Fresnel and separable Smith masking.
+  let a2 = rough * rough * rough * rough
+  let d = ndh * ndh * (a2 - 1.0) + 1.0
+  let distribution = a2 / max(0.00001, 3.14159265 * d * d)
+  let f0 = mix(Vec3(0.04), albedo, metal)
+  let fresnel = f0 + (Vec3(1.0) - f0) * pow(1.0 - vdh, 5.0)
+  let k = (rough + 1.0) * (rough + 1.0) * 0.125
+  let visibility = 0.25 / ((ndl * (1.0 - k) + k) * (ndv * (1.0 - k) + k))
+  let specular = fresnel * (distribution * visibility)
+  let diffuse = albedo * (1.0 - metal * 0.73)
+  let key = u.key_color_exposure.xyz * (u.key_dir_intensity.w * ndl * lit)
+  let bounce = mix(u.ambient_ground_fog_end.xyz, u.ambient_sky_fog_start.xyz, n.y * 0.5 + 0.5)
+  let canyon = 0.56 + 0.44 * smoothstep(-12.0, 0.0, fin.world.y)
+  let ambient = albedo * bounce * (canyon * (0.83 + 0.17 * lit))
+  let rim = pow(max(0.0, 1.0 - ndv), 3.0) * u.wind_rim_intensity.w
+  let reflected = mix(Vec3(0.08, 0.12, 0.18), Vec3(0.73, 0.86, 1.0), smoothstep(-0.2, 0.2, reflect(-v, n).y))
+  let sky = reflected * (f0 * (1.0 - rough) + Vec3(rim * (1.0 - 0.6 * rough)))
+  let radiance = (diffuse + specular) * key + ambient + sky + fin.emission
+
+  let dist = length(u.cam_pos_time.xyz - fin.world) - sun.options.w
+  let haze = smoothstep(u.ambient_sky_fog_start.w, u.ambient_ground_fog_end.w, dist) * u.fog_color_density.w
+  let mist = mix(u.fog_color_density.xyz, Vec3(0.61, 0.75, 0.96), smoothstep(130.0, 235.0, dist))
+  let mapped = film(mix(radiance, mist, haze), u.key_color_exposure.w)
+  let rgb = mix(mapped, pow(mapped, Vec3(0.454545)), sun.options.x)
+  return Vec4(rgb, 1.0)
+}
+
+// Surface detail above the calm ocean grid. This pass receives the same
+// directional shadows as the steelwork and has no depth writes.
+@varying
+struct FlowOut {
+  @builtin(position) clip_pos: Vec4
+  @location(0) world: Vec3
+  @location(1) sun: Vec3
+}
+
+@vertex
+fn vs_flow(@builtin(vertex_index) vi: u32, u: SceneUniforms, sun: SunFrame) -> FlowOut {
+  let x = select(-55.0, 55.0, vi == u32(1) or vi == u32(4) or vi == u32(5))
+  let z = select(-95.0, 95.0, vi == u32(2) or vi == u32(3) or vi == u32(5))
+  let p = Vec3(x, sun.options.y + 0.134, z)
+  let sc = sun.light_vp * Vec4(p, 1.0)
+  return FlowOut(u.view_proj * Vec4(p, 1.0), p, sc.xyz)
+}
+
+@shared
+fn grit(v: Vec2) -> f32 {
+  let p = fract(Vec3(v.x, v.y, v.y) * 0.1031)
+  let q = p + Vec3(dot(p, p.yzx + Vec3(33.33)))
+  return fract((q.x + q.y) * q.z)
+}
+
+@shared
+fn current(p: Vec2) -> f32 {
+  let a = floor(p)
+  let u = fract(p)
+  let t = u * u * (Vec2(3.0) - 2.0 * u)
+  let r0 = mix(grit(a), grit(a + Vec2(1.0, 0.0)), t.x)
+  let r1 = mix(grit(a + Vec2(0.0, 1.0)), grit(a + Vec2(1.0)), t.x)
+  return mix(r0, r1, t.y)
+}
+
+// The upstream cutwater splits the current. Two turbulent arms trail
+// downstream from the shoulders of each footing.
+@shared
+fn pier_foam(p: Vec2, x: f32, noise: f32) -> f32 {
+  let dx = abs(p.x - x)
+  let contact = abs(length(Vec2(dx, p.y * 0.62)) - 1.83)
+  let edge = 1.0 - smoothstep(0.0, 0.88, contact)
+  let offset = abs(dx - 1.16 - p.y * 0.146 - (noise - 0.5) * 1.3)
+  let trail = (1.0 - smoothstep(0.14, 0.97, offset)) * smoothstep(1.0, 2.6, p.y)
+  return max(edge, trail * (1.0 - smoothstep(2.6, 11.2, p.y)))
+}
+
+@fragment
+fn fs_flow(fin: FlowOut, u: SceneUniforms, sun: SunFrame, zbuf: SunDepth) -> Vec4 {
+  let t = u.cam_pos_time.w
+  let uv = fin.world.xz
+  let dist = length(fin.world - u.cam_pos_time.xyz)
+  let drift = uv - Vec2(0.0, 3.1 * t)
+  let bend = current(drift * Vec2(0.49, 0.31) + Vec2(0.0, t))
+  let bed = current(uv * Vec2(0.39, 0.42))
+  let side = smoothstep(sun.options.z - 5.5, sun.options.z - 0.3, abs(uv.x) + (bed - 0.5) * 4.0)
+  let p = Vec2(drift.x + bend * 0.86 + bed * 1.36, drift.y + bend)
+  let ripple = current(p * Vec2(1.91, 0.73))
+  let cap = current(p * Vec2(3.14, 1.41) + Vec2(ripple, t * 0.74))
+  let bubbles = smoothstep(0.67 - side * 0.16, 0.81, ripple * 0.58 + cap * 0.27 + bend * 0.15)
+  let streak = smoothstep(0.77, 0.99, current(p * Vec2(5.1, 0.9)))
+  // The impact crest expands from the vehicle and drifts with the current.
+  let age = sun.impact.z
+  let offset = uv - sun.impact.xy - Vec2(0.0, 3.1 * age)
+  let ring = length(offset) + (bend - 0.5) * 0.42 - 1.1 - 4.7 * age
+  let energy = sun.impact.w * (1.0 - smoothstep(0.12, 1.86, age))
+  let crest = 1.0 - smoothstep(0.11, 0.66, abs(ring))
+  let wake = 1.0 - smoothstep(0.06, 0.34, abs(ring + 1.02))
+  let froth_ring = (crest + 0.52 * wake) * energy * (0.51 + ripple)
+  let eddies = pier_foam(uv, sun.piers.x, bend) + pier_foam(uv, sun.piers.y, bend) + pier_foam(uv, sun.piers.z, bend)
+  let foam = clamp(bubbles * 0.84 + streak * 0.4 + froth_ring + eddies * (0.27 + 0.97 * ripple), 0.0, 1.0)
+  let occlusion = 1.0 - daylight(zbuf, fin.sun, 1.0)
+  let shade = clamp(occlusion * 0.49 + side * 0.38 + 0.18 * bed, 0.0, 0.93)
+  let froth = mix(Vec3(0.47, 0.89, 0.91), Vec3(0.92, 1.0, 1.0), cap)
+  let rgb = mix(Vec3(0.008, 0.087, 0.155), froth * (1.0 - occlusion * 0.55), foam)
+  let fade = 1.0 - smoothstep(46.0, 88.0, dist - sun.options.w)
+  return Vec4(mix(rgb, pow(rgb, Vec3(0.454545)), sun.options.x), max(foam, shade) * fade)
+}

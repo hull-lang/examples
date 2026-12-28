@@ -1,0 +1,38 @@
+use "./schema.hull"
+
+fn joint_base(lane: i32) -> i32 {
+  return clamp(lane, 0, 15) * (i32(Joints.cap) / 16)
+}
+
+fn beam_base(lane: i32) -> i32 {
+  return clamp(lane, 0, 15) * (i32(Beams.cap) / 16)
+}
+
+fn sockets() -> i32 {
+  return 2 * clamp(Lab.bays[0], 10, 24) + 1
+}
+
+fn footing(index: i32) -> bool {
+  let first = sockets()
+  return index == 0 or index == Lab.bays[0] or (index >= first and index < first + 16)
+}
+
+fn braces() -> i32 {
+  return 4 * clamp(Lab.bays[0], 10, 24) - 1
+}
+
+fn timber_allowed() -> bool {
+  return (Lab.materials[0] & 1) != 0
+}
+
+fn steel_allowed() -> bool {
+  return (Lab.materials[0] & 2) != 0
+}
+
+fn cables_allowed() -> bool {
+  return (Lab.materials[0] & 4) != 0
+}
+
+fn within_budget(candidate: i32) -> bool {
+  return Lab.budget[0] == 0.0 or Trial.cost[clamp(candidate, 0, 15)] <= Lab.budget[0]
+}

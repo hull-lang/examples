@@ -1,0 +1,48 @@
+// The deck has a timber core and pinned splices. Enlarging the panel
+// increases its flexural stiffness but cannot enlarge the splice bolts.
+// Area is a multiple of a unit section. Rigidity and force limits are kN.
+
+// A stiff beam can deflect much less than the precision of the span.
+// Factor (length² - rest²) / (length + rest) component by component
+// so sqrt rounding cannot put unloaded stock into tension.
+@shared
+fn extension(dx: f32, dy: f32, ux: f32, uy: f32, len: f32, rest: f32) -> f32 {
+  return (ux * (2.0 * dx - ux) + uy * (2.0 * dy - uy)) / (len + rest)
+}
+
+@shared
+fn axial_rigidity(area: f32, role: i32) -> f32 {
+  let modulus = select(30500.0, 15400.0, role == 4)
+  return area * select(select(modulus, 22000.0, role == 3), 14200.0, role == 1)
+}
+
+@shared
+fn spring_rate(ea: f32, len: f32) -> f32 {
+  return min(31000.0, ea / max(len, 0.1))
+}
+
+@shared
+fn spring_damper(stiffness: f32) -> f32 {
+  return sqrt(stiffness * 0.12) * 0.27
+}
+
+@shared
+fn tensile_limit(area: f32, role: i32) -> f32 {
+  let strength = select(150.0, 39.0, role == 4)
+  return select(area * select(strength, 168.0, role == 3), min(110.0, 44.0 * area), role == 1)
+}
+
+@shared
+fn compression_limit(limit: f32, len: f32, area: f32, role: i32) -> f32 {
+  // Butt joints transfer compression by direct bearing. A cable goes slack.
+  let crush = select(limit, 62.0 * area, role == 1)
+  // The long-column limit tends to 720 A²/L² for steel and 487.5
+  // A²/L² for timber, before the much smaller timber section cap.
+  let slenderness = select(select(20.0, 4.8, role == 2), 12.5, role == 4)
+  return crush / (1.0 + (len * len) / (slenderness * area))
+}
+
+@shared
+fn deck_modulus(area: f32) -> f32 {
+  return 12.5 * area * sqrt(area)
+}
