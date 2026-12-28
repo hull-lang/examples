@@ -37,8 +37,8 @@ jobs:
           bun run build
           bun run smoke
 
-      - name: Verify Wayfarer build & smoke
-        working-directory: wayfarer
+      - name: Verify Universe build & smoke
+        working-directory: universe
         run: |
           set -euo pipefail
           sudo apt-get update -qq && sudo apt-get install -y -qq libpipewire-0.3-0
