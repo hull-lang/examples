@@ -1,0 +1,323 @@
+use "./frame"
+
+fn release_sight() effects pure {
+  Flight.sight = Sight.Scan
+  Flight.lock_slot = -1
+  Flight.lock_x = 0
+  Flight.lock_y = 0
+  Flight.lock_z = 0
+  Flight.lock_dir.x = 0.0
+  Flight.lock_dir.y = 0.0
+  Flight.lock_dir.z = 0.0
+  Flight.lock_km = 0.0
+}
+
+// The lock is a body index, never a frozen world-space waypoint. Subtract
+// the centres first so the final approach retains the local frame precision.
+fn track_body(slot: i32) effects pure {
+  let j = clamp(slot, 0, 26)
+  let p = clamp(Flight.home, 0, 26)
+  let r = Bodies.radius[p] + Flight.height
+  let x = Bodies.pos[j].x - Bodies.pos[p].x - Flight.normal.x * r
+  let y = Bodies.pos[j].y - Bodies.pos[p].y - Flight.normal.y * r
+  let z = Bodies.pos[j].z - Bodies.pos[p].z - Flight.normal.z * r
+  let inv = unit_length(x, y, z)
+  Flight.lock_slot = j
+  Flight.lock_x = System.sx
+  Flight.lock_y = System.sy
+  Flight.lock_z = System.sz
+  Flight.lock_km = 1.0 / inv
+  Flight.lock_dir.x = x * inv
+  Flight.lock_dir.y = y * inv
+  Flight.lock_dir.z = z * inv
+}
+
+// Compare squared chord lengths. 1 - dot loses precision when two stars
+// are a pixel apart. Keep the closest centre inside the sight aperture.
+fn sight_candidate(x: f32, y: f32, z: f32, slot: i32, sx: i32, sy: i32, sz: i32, best: f32) -> f32 effects pure {
+  let dist = sqrt(x * x + y * y + z * z)
+  let inv = 1.0 / max(0.001, dist)
+  let dx = x * inv - Flight.forward.x
+  let dy = y * inv - Flight.forward.y
+  let dz = z * inv - Flight.forward.z
+  let score = dx * dx + dy * dy + dz * dz
+  if score >= best {
+    return best
+  }
+  Flight.lock_slot = slot
+  Flight.lock_x = sx
+  Flight.lock_y = sy
+  Flight.lock_z = sz
+  Flight.lock_dir.x = x * inv
+  Flight.lock_dir.y = y * inv
+  Flight.lock_dir.z = z * inv
+  Flight.lock_km = dist
+  return score
+}
+
+fn acquire_sight() effects pure {
+  release_sight()
+  let p = clamp(Flight.home, 0, 26)
+  let r = Bodies.radius[p] + Flight.height
+  let x = Bodies.pos[p].x + Flight.normal.x * r
+  let y = Bodies.pos[p].y + Flight.normal.y * r
+  let z = Bodies.pos[p].z + Flight.normal.z * r
+  let mut best_body = 0.045 * 0.045
+  let mut blocked = false
+  let mut nearest = 1.0e15
+  for j in 0..27 {
+    let radius = Bodies.radius[j]
+    if radius <= 0.0 {
+      continue
+    }
+    let a = Bodies.pos[j].x - x
+    let b = Bodies.pos[j].y - y
+    let c = Bodies.pos[j].z - z
+    let d2 = a * a + b * b + c * c
+    // Unresolved systems present one central star, like the sky pass.
+    if j != 24 and d2 > 1.0e16 {
+      continue
+    }
+    let along = a * Flight.forward.x + b * Flight.forward.y + c * Flight.forward.z
+    if along <= 0.0 {
+      continue
+    }
+    let u = a - along * Flight.forward.x
+    let v = b - along * Flight.forward.y
+    let w = c - along * Flight.forward.z
+    let hit = u * u + v * v + w * w < radius * radius
+    if hit and along < nearest {
+      nearest = along
+      blocked = true
+      best_body = 0.045 * 0.045
+      release_sight()
+    } else if blocked {
+      continue
+    }
+    best_body = sight_candidate(a, b, c, j, System.sx, System.sy, System.sz, best_body)
+  }
+  // Close to the departure star, a local glint inside the aperture
+  // takes precedence over an unresolved star behind it.
+  if blocked or best_body == 0.0 or (p >= 24 and Flight.height <= 2.5 * Bodies.radius[p] and Flight.lock_slot >= 0) {
+    return
+  }
+
+  let mut best = min(best_body, 0.015 * 0.015)
+  let ax = sector_span(0)
+  let ay = sector_span(1)
+  let ox = sector_eye(System.star, 0, x)
+  let oy = sector_eye(System.star, 1, y)
+  let oz = sector_eye(System.star, 2, z)
+  // Trace a tube along the view direction in sector coordinates. At
+  // half a cell between samples, jitter + aim error fits in ±1 cell.
+  let fy = Flight.forward.y * ax / ay
+  let step = unit_length(Flight.forward.x, fy, Flight.forward.z)
+  for k in 0..12 {
+    let t = f32(k) * step
+    let cx = i32(floor(ox + Flight.forward.x * t + 0.5))
+    let cy = i32(floor(oy + fy * t + 0.5))
+    let cz = i32(floor(oz + Flight.forward.z * t + 0.5))
+    for i in 0..27 {
+      let dx = cx + i % 3 - 1
+      let dy = cy + (i / 3) % 3 - 1
+      let dz = cz + i / 9 - 1
+      if dx == 0 and dy == 0 and dz == 0 {
+        continue
+      }
+      let sx = wrapping_add(System.sx, dx)
+      let sy = wrapping_add(System.sy, dy)
+      let sz = wrapping_add(System.sz, dz)
+      let star = star_seed(sx, sy, sz)
+      let u = f32(dx) + star_offset(star, 0) - ox
+      let v = f32(dy) + star_offset(star, 1) - oy
+      let w = f32(dz) + star_offset(star, 2) - oz
+      if u * u + v * v + w * w < 110.25 {
+        best = sight_candidate(u * ax, v * ay, w * ax, 27, sx, sy, sz, best)
+      }
+    }
+  }
+}
+
+// log10(v / 20000) = 128 / ln(10) * atanh((root64 - 1) / (root64 + 1)).
+// Below saturation the series argument stays under 0.094.
+fn cruise_effects(dt: f32, previous: f32) effects pure {
+  if Helm.drive > 0.0 {
+    let total = select(3.2, Helm.drive_s, Helm.drive_s > 0.5)
+    let decel_s = select(1.35, 1.15, Helm.dest_exact == 1)
+    let cross = max(0.8, total - decel_s)
+    let ascent_s = select(0.0, Helm.ground_h, Helm.dest_exact == 1)
+    let align_span = select(0.45, 0.25, ascent_s > 0.0)
+    let align_end = select(0.0, min(cross - 0.35, ascent_s + align_span), Helm.dest_exact == 1)
+    let ignition = select(0.06, align_end, Helm.dest_exact == 1)
+    let peak = select(1.8, min(cross - 0.05, ignition + 0.28), Helm.dest_exact == 1)
+    let decel = cross + 0.08 * (total - cross)
+    let t = Helm.drive
+    Flight.supercruise = Flight.warp
+    let flash = select(peak, decel, t >= decel)
+    Flight.cruise_pulse = if t >= flash and t >= ignition {
+      exp(-5.8 * (t - flash))
+    } else {
+      0.0
+    }
+    return
+  }
+  let speed = abs(Flight.speed)
+  let mut level = 0.0
+  if Helm.mode == Motion.Manual and speed > 20000.0 {
+    let m = pow(speed / 20000.0, 0.015625)
+    let t = (m - 1.0) / (m + 1.0)
+    let s = t * t
+    let lg = 4.30103 + 55.589694 * t * (1.0 + s * (0.33333333 + 0.2 * s))
+    level = 0.43 * smoothstep(4.30103, 5.62, lg) + 0.57 * smoothstep(5.36, 9.47712, lg)
+    if previous < 299792.46 and speed >= 299792.46 {
+      Flight.cruise_pulse = 1.0
+    }
+  }
+  Flight.cruise_pulse *= exp(-dt * 5.8)
+  Flight.supercruise += (level - Flight.supercruise) * (1.0 - exp(-dt * 9.0))
+  if Flight.supercruise > 0.1 {
+    let ticks = dt * (167772.0 + 1631584.0 * Flight.supercruise)
+    Flight.warp_phase = wrapping_add(Flight.warp_phase, u32(floor(ticks + 0.5)))
+  }
+}
+
+// Limit the radial step by the nearest gravity well. A larger slope in
+// open interplanetary space reduces crossing time without affecting the
+// local flare envelope or the four-light-year/s interstellar ceiling.
+fn cruise_speed(gap: f32, radius: f32, approach: bool) -> f32 {
+  let lift = smoothstep(0.0, radius * 2.0, gap)
+  let open = smoothstep(3000.0, 26000.0, gap) * (1.0 - smoothstep(520000.0, 1800000.0, gap))
+  // Slow a guided sight near wells, where it has to turn along a limb.
+  // An open stretch still has the full manual acceleration envelope.
+  let slope = mix(select(8.0, 5.76, approach), 11.0, open)
+  return min(37842920000000.0, slope * gap * lift)
+}
+
+// Rotate along the shortest arc, including an explicit lock behind the
+// cockpit. A normalized linear blend would stall on an antipodal target.
+fn follow_sight(dt: f32, gain: f32) effects pure {
+  let parking = Flight.sight == Sight.Parking
+  let x = select(Flight.lock_dir.x, -Flight.normal.x, parking)
+  let y = select(Flight.lock_dir.y, -Flight.normal.y, parking)
+  let z = select(Flight.lock_dir.z, -Flight.normal.z, parking)
+  slew(x, y, z, (1.0 - exp(-dt * 8.0)) * gain)
+}
+
+fn slew(x: f32, y: f32, z: f32, gain: f32) effects pure {
+  let side = x * Flight.right.x + y * Flight.right.y + z * Flight.right.z
+  let top = x * Flight.up.x + y * Flight.up.y + z * Flight.up.z
+  let along = x * Flight.forward.x + y * Flight.forward.y + z * Flight.forward.z
+  let across = sqrt(side * side + top * top)
+  let angle = atan2(across, along) * gain
+  let a = select(1.0, side / max(0.000001, across), across > 0.000001)
+  let b = top / max(0.000001, across)
+  let co = cos(angle)
+  let si = sin(angle)
+  let dx = Flight.right.x * a + Flight.up.x * b
+  let dy = Flight.right.y * a + Flight.up.y * b
+  let dz = Flight.right.z * a + Flight.up.z * b
+  let fx = Flight.forward.x
+  let fy = Flight.forward.y
+  let fz = Flight.forward.z
+  let ux = Flight.up.x + b * (dx * (co - 1.0) - fx * si)
+  let uy = Flight.up.y + b * (dy * (co - 1.0) - fy * si)
+  let uz = Flight.up.z + b * (dz * (co - 1.0) - fz * si)
+  ortho_frame(fx * co + dx * si, fy * co + dy * si, fz * co + dz * si, ux, uy, uz)
+}
+
+fn cruise_step(dt: f32, speed: f32, side: f32, up_v: f32, boost: f32) effects pure {
+  let p = clamp(Flight.home, 0, 26)
+  let r = Bodies.radius[p] + Flight.height
+  let mut vx = Flight.forward.x
+  let mut vy = Flight.forward.y
+  let mut vz = Flight.forward.z
+  if Flight.lock_slot >= 0 and boost > 0.0 and Helm.strafe == 0.0 and Helm.lift == 0.0 {
+    let steering = abs(Helm.pan) + abs(Helm.tilt)
+    let gain = boost * (1.0 - smoothstep(0.0, 0.003, steering))
+    vx = mix(vx, Flight.lock_dir.x, gain)
+    vy = mix(vy, Flight.lock_dir.y, gain)
+    vz = mix(vz, Flight.lock_dir.z, gain)
+    if Flight.sight == Sight.Scan {
+      follow_sight(dt, gain)
+    }
+  }
+  if Flight.sight == Sight.Approach and boost > 0.0 and Flight.lock_slot < 8 {
+    let j = clamp(Flight.lock_slot, 0, 7)
+    // The two moon lanes straddle the parking orbit. Aim above their
+    // plane until we have a clear radial descent, keeping the camera
+    // centred on the planet throughout the turn.
+    let moon = max(Bodies.radius[j + 8], Bodies.radius[j + 16])
+    if moon > 0.0 {
+      let pole = select(4.8, -4.8, Flight.lock_dir.y > 0.0)
+      // Larger satellites can claim the braking path even when the
+      // planet is nearer. Clear their entire 5.3 R handoff sphere.
+      let rise = 0.18 * smoothstep(0.3, 0.55, moon / Bodies.radius[j])
+      let offset = pole * (1.0 - smoothstep(0.65 + rise, 0.8 + rise, abs(Flight.lock_dir.y)))
+      vy += offset * Bodies.radius[j] / max(1.0, Flight.lock_km)
+      let inv = unit_length(vx, vy, vz)
+      vx *= inv
+      vy *= inv
+      vz *= inv
+    }
+  }
+  if Flight.sight == Sight.Approach and Flight.lock_slot != p {
+    // Round an intervening body along its limb. At the thermal shell
+    // even a one-tick inward chord would be unsafe, so fly a tangent.
+    let radius = Bodies.radius[p]
+    let shell = select(radius + 6.0, radius * 1.06, p >= 24)
+    let horizon = -sqrt(max(0.0, 1.0 - shell * shell / (r * r)))
+    let dot = vx * Flight.normal.x + vy * Flight.normal.y + vz * Flight.normal.z
+    if dot < horizon {
+      let x = vx - dot * Flight.normal.x
+      let y = vy - dot * Flight.normal.y
+      let z = vz - dot * Flight.normal.z
+      let inv = unit_length(x, y, z)
+      let along = min(1.0, shell / r)
+      vx = horizon * Flight.normal.x + along * select(x * inv, Flight.tangent.x, inv > 10000.0)
+      vy = horizon * Flight.normal.y + along * select(y * inv, Flight.tangent.y, inv > 10000.0)
+      vz = horizon * Flight.normal.z + along * select(z * inv, Flight.tangent.z, inv > 10000.0)
+    }
+  }
+  // An adjacent star is at least 0.07 cells beyond its boundary.
+  // A long tick must not skip its approach, or the nearest local well.
+  let path = min(0.24 * Flight.height, 0.06 * sector_span(1))
+  let step = min(dt, path / max(0.001, sqrt(speed * speed + side * side + up_v * up_v)))
+  let dx_km = step * (vx * speed + Flight.right.x * side + Flight.up.x * up_v)
+  let dy_km = step * (vy * speed + Flight.right.y * side + Flight.up.y * up_v)
+  let dz_km = step * (vz * speed + Flight.right.z * side + Flight.up.z * up_v)
+  let inward = -(dx_km * Flight.normal.x + dy_km * Flight.normal.y + dz_km * Flight.normal.z)
+  let lift = select(0.0, max(0.0, inward - (Flight.height - 0.06 * Bodies.radius[p])), p >= 24)
+  let x = Flight.normal.x * (r + lift) + dx_km
+  let y = Flight.normal.y * (r + lift) + dy_km
+  let z = Flight.normal.z * (r + lift) + dz_km
+  Flight.speed = speed
+  let ax = sector_span(0)
+  let ay = sector_span(1)
+  let ox = sector_eye(System.star, 0, Bodies.pos[p].x + x)
+  let oy = sector_eye(System.star, 1, Bodies.pos[p].y + y)
+  let oz = sector_eye(System.star, 2, Bodies.pos[p].z + z)
+  let dx = i32(floor(ox + 0.5))
+  let dy = i32(floor(oy + 0.5))
+  let dz = i32(floor(oz + 0.5))
+  if dx == 0 and dy == 0 and dz == 0 {
+    // Preserve fine local coordinates right down to the braking band.
+    relocate(p, x, y, z)
+    return
+  }
+  // Change floating origin, keeping the world point, steering basis,
+  // throttle, time and velocity. No guided jump or arrival camera.
+  Flight.velocity.x = vx * speed + Flight.right.x * side + Flight.up.x * up_v
+  Flight.velocity.y = vy * speed + Flight.right.y * side + Flight.up.y * up_v
+  Flight.velocity.z = vz * speed + Flight.right.z * side + Flight.up.z * up_v
+  // A local slot in the new sector names a different body.
+  if Flight.sight != Sight.Scan {
+    release_sight()
+  }
+  seed_system(wrapping_add(System.sx, dx), wrapping_add(System.sy, dy), wrapping_add(System.sz, dz))
+  ephemeris(Flight.time)
+  let rx = (ox - f32(dx) - star_offset(System.star, 0)) * ax
+  let ry = (oy - f32(dy) - star_offset(System.star, 1)) * ay
+  let rz = (oz - f32(dz) - star_offset(System.star, 2)) * ax
+  relocate(24, rx, ry, rz)
+  Flight.target_id = 24
+}

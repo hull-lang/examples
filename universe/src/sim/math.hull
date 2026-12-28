@@ -1,0 +1,292 @@
+// Signed elevations in kilometres. The simulation and the cached cube-sphere
+// use the same quintic fields, plate coordinates and sediment profiles.
+
+pub @shared fn rand_key(key: u32, stream: u32) -> f32 {
+  return rand_f32(key ^ wrapping_mul(stream, 2654435769))
+}
+
+@shared
+fn fade(t: f32) -> f32 {
+  return t * t * (3.0 - 2.0 * t)
+}
+
+@shared
+fn ramp(a: f32, b: f32, x: f32) -> f32 {
+  let t = clamp((x - a) / (b - a), 0.0, 1.0)
+  return t * t * t * (t * (6.0 * t - 15.0) + 10.0)
+}
+
+// Deterministic arithmetic across scalar Wasm and fusing GPU backends.
+// Round products to a binary lattice before summation. Multiples of 2⁻²⁰
+// km resolve the surface to 0.954 mm without quantizing the input normal.
+@shared
+fn land_mul(a: f32, b: f32) -> f32 {
+  return floor(a * b * 1048576.0) / 1048576.0
+}
+
+// Both backends provide a close sqrt estimate. Correct to the largest
+// 2⁻¹⁹ grid value whose square fits, including either side of a tie.
+@shared
+fn land_root(x: f32) -> f32 {
+  let u = floor(x * 1048576.0) / 1048576.0
+  let r = floor(sqrt(u) * 524288.0) / 524288.0
+  let hi = r + 0.0000019073486328125
+  if hi * hi <= u {
+    return hi
+  }
+  return select(r, r - 0.0000019073486328125, r * r > u)
+}
+
+@shared
+fn land_grid(x: f32) -> f32 {
+  return floor(x * 1048576.0) / 1048576.0
+}
+
+@shared
+fn land_mix(a: f32, b: f32, t: f32) -> f32 {
+  return a + land_mul(b - a, t)
+}
+
+@shared
+fn land_div(a: f32, b: f32) -> f32 {
+  // Radix 256 long division. Denominators stay below 12.0 so the
+  // scaled remainder always fits in 32 bits.
+  let n = u32(abs(a) * 1048576.0)
+  let d = max(u32(1), u32(b * 1048576.0))
+  let mut bits = n / d
+  let mut rem = n % d
+  for i in 0..3 {
+    rem = rem << 8
+    bits = (bits << 8) | (rem / d)
+    rem = rem % d
+  }
+  let q = f32(bits) / 16777216.0
+  return select(q, -q, a < 0.0)
+}
+
+@shared
+fn quintic(t: f32) -> f32 {
+  let cube = land_mul(land_mul(t, t), t)
+  return land_mul(cube, land_mul(t, land_mul(6.0, t) - 15.0) + 10.0)
+}
+
+@shared
+fn land_ramp(edge: f32, inv_width: f32, x: f32) -> f32 {
+  let offset = land_grid(x - land_grid(edge))
+  let t = clamp(land_mul(offset, inv_width), 0.0, 1.0)
+  return quintic(t)
+}
+
+@shared
+fn smooth_field_3d(key: u32, x: f32, y: f32, z: f32) -> f32 {
+  let ix = u32(i32(floor(x)))
+  let iy = u32(i32(floor(y)))
+  let iz = u32(i32(floor(z)))
+  let u = quintic(x - floor(x))
+  let v = quintic(y - floor(y))
+  let w = quintic(z - floor(z))
+  let row = wrapping_add(key, wrapping_add(wrapping_mul(iy, 65537), wrapping_mul(iz, 104729)))
+  let a0 = wrapping_add(row, ix)
+  let lo0 = land_mix(land_grid(rand_f32(a0)), land_grid(rand_f32(wrapping_add(a0, 1))), u)
+  let b0 = wrapping_add(a0, 65537)
+  let hi0 = land_mix(land_grid(rand_f32(b0)), land_grid(rand_f32(wrapping_add(b0, 1))), u)
+  let z0 = land_mix(lo0, hi0, v)
+  let a1 = wrapping_add(a0, 104729)
+  let lo1 = land_mix(land_grid(rand_f32(a1)), land_grid(rand_f32(wrapping_add(a1, 1))), u)
+  let b1 = wrapping_add(a1, 65537)
+  let hi1 = land_mix(land_grid(rand_f32(b1)), land_grid(rand_f32(wrapping_add(b1, 1))), u)
+  let z1 = land_mix(lo1, hi1, v)
+  return land_grid(land_mix(z0, z1, w) * 2.0 - 1.0)
+}
+
+// Kilometre-scale 3D isotropic pressure fronts, transported with the cloud base.
+// Sample the same air mass for precipitation, clouds and ground haze.
+pub @shared fn storm_cell(key: u32, x: f32, y: f32, z: f32, time: f32) -> f32 {
+  let sx = (x - 0.037 * time) * 0.03125
+  let sy = (y + 0.011 * time) * 0.03125
+  let sz = (z + 0.018 * time) * 0.03125
+  let low = smooth_field_3d(key ^ 18427, sx, sy, sz)
+  let eddy = smooth_field_3d(key ^ 773, sx * 2.5 + 0.65 * low, sy * 2.5 - 0.55 * low, sz * 2.5 + 0.6 * low)
+  let billow = smooth_field_3d(key ^ 3917, sx * 6.0 - 0.4 * eddy, sy * 6.0 + 0.4 * eddy, sz * 6.0 - 0.35 * low)
+  return ramp(-0.62, 0.72, low + 0.48 * eddy + 0.24 * billow)
+}
+
+// High nibbles F and E encode giants and moons respectively. Two bits
+// distinguish vacuum, glaciers, volcanic crust and exposed rock.
+pub @shared fn biome(key: u32) -> u32 {
+  if key >= 4026531840 {
+    return 7
+  }
+  if key >= 3758096384 {
+    let chemistry = select(key & 3, (key >> 2) & 3, (key & 3) == 3)
+    if chemistry == 1 {
+      return 1
+    }
+    if chemistry == 2 {
+      return 2
+    }
+    return select(u32(5), u32(3), chemistry == 3)
+  }
+  // The original Meridian rocky keys have bit 29 set. Else the low
+  // six bits carry the geology and solvent selected in the natal disc.
+  if (key & 0x20000000) == 0 {
+    return min(key & 7, u32(6))
+  }
+  let b = hash_u32(key) % 6
+  if b == 5 and rand_key(key, 97) > 0.48 {
+    return 6
+  }
+  return b
+}
+
+@shared
+fn formation_key(key: u32) -> u32 {
+  if (key & 0xf0000003) == 0xe0000003 {
+    return key & 0xffffff83
+  }
+  return select(key, key & 0xffffffc0, (key & 0x20000000) == 0)
+}
+
+pub @shared fn radius_km(key: u32) -> f32 {
+  // Planet radii set the coordinate system for every field. Keep the
+  // seeded coefficients exact in f32, including on GPUs that fuse mul/add.
+  // Mass and radius must be known before the phase diagram is solved.
+  // New rocky keys reserve six low bits, satellites reserve bits 2..6.
+  let u = floor(32768.0 * rand_key(formation_key(key), 1)) / 32768.0
+  if key >= 4026531840 {
+    return 650.0 + 450.0 * u
+  }
+  if key >= 3758096384 {
+    return 36.0 + 94.0 * u
+  }
+  return 210.0 + 165.0 * u
+}
+
+// Liquid chemistry class:
+// 0: Dry regolith   1: Clear Ocean Water  2: Turquoise Brine
+// 3: Amber Methane  4: Molten Obsidian Lava
+pub @shared fn liquid_kind(key: u32) -> u32 {
+  if (key & 0x20000000) == 0 {
+    return (key >> 3) & 7
+  }
+  if (key & 0xf0000003) == 0xe0000003 {
+    return (key >> 4) & 7
+  }
+  // The origin keeps its fjord and volcanic fissures. Ice is solid.
+  let kind = biome(key)
+  return select(select(u32(0), u32(1), kind == 0), u32(4), kind == 2)
+}
+
+pub @shared fn has_ocean(key: u32) -> f32 {
+  return if liquid_kind(key) != 0 {
+    1.0
+  } else {
+    0.0
+  }
+}
+
+pub @shared fn is_lava_world(key: u32) -> f32 {
+  return if liquid_kind(key) == 4 {
+    1.0
+  } else {
+    0.0
+  }
+}
+
+// Inverted trochoidal Gerstner wave (used in Wasm CPU submersion & coarse far ocean.
+// Close-up ocean uses the live three-band 256² GPU Stockham spectrum.)
+@shared
+fn swell(phase: f32, steepness: f32, slope: bool, rate: f32) -> f32 {
+  let u = phase - steepness * cos(phase)
+  if slope {
+    return cos(u) * (1.0 + steepness * sin(phase)) * rate
+  }
+  return sin(u)
+}
+
+@shared
+fn waves_at(key: u32, px: f32, py: f32, pz: f32, time: f32, slope: bool, dx: f32, dy: f32, dz: f32) -> f32 {
+  let chop = 0.72 + 0.44 * rand_key(key, 31)
+  if is_lava_world(key) > 0.5 {
+    let phase = 12.0 * px + 14.0 * py - 5.0 * pz - time * 0.34
+    return 0.00042 * swell(phase, 0.0, slope, 12.0 * dx + 14.0 * dy - 5.0 * dz)
+  }
+  let a = swell(px * 24.0 + py * 11.0 - pz * 16.0 - time * 0.55, 0.028, slope, dx * 24.0 + dy * 11.0 - dz * 16.0)
+  let b = swell(px * -13.0 + py * 32.0 + pz * 38.0 - time * 0.71, 0.036, slope, dx * -13.0 + dy * 32.0 + dz * 38.0)
+  let c = swell(px * 41.0 - py * 67.0 - pz * 22.0 - time * 0.895, 0.034, slope, dx * 41.0 - dy * 67.0 - dz * 22.0)
+  let d = swell(px * 92.0 + py * 47.0 + pz * 81.0 - time * 1.14, 0.032, slope, dx * 92.0 + dy * 47.0 + dz * 81.0)
+  return chop * (0.00088 * a + 0.00064 * b + 0.00038 * c + 0.00022 * d)
+}
+
+pub @shared fn wave_height(key: u32, px: f32, py: f32, pz: f32, time: f32) -> f32 {
+  return waves_at(key, px, py, pz, time, false, 0.0, 0.0, 0.0)
+}
+
+// Signed depth on the curved viewport in metres. Short capillary waves
+// bend the contact line. Refraction and both media share this boundary.
+@shared
+fn dome_depth(immersion_m: f32, up: f32, across: f32, time: f32) -> f32 {
+  let crest = sin(10.0 * across + time * 7.8) + 0.41 * sin(21.7 * across - time * 12.2)
+  let ripple = sin(55.9 * across + crest * 2.1 + time * 17.1)
+  // A 1.8 m canopy spans most of the two-metre immersion band. Even
+  // the highest crest and the optical feather fit inside that band.
+  return immersion_m - 1.8 * up + 0.048 * crest + 0.012 * ripple
+}
+
+// Tangent-warped equal-area cube-sphere unit normal components.
+pub @shared fn cube_dir_x(face: u32, u: f32, v: f32) -> f32 {
+  let au = u * 0.78539816
+  let av = v * 0.78539816
+  let tu = sin(au) / cos(au)
+  let tv = sin(av) / cos(av)
+  let inv = 1.0 / sqrt(1.0 + tu * tu + tv * tv)
+  if face == 0 {
+    return inv
+  }
+  if face == 1 {
+    return -inv
+  }
+  if face == 5 {
+    return -tu * inv
+  }
+  return tu * inv
+}
+
+pub @shared fn cube_dir_y(face: u32, u: f32, v: f32) -> f32 {
+  let au = u * 0.78539816
+  let av = v * 0.78539816
+  let tu = sin(au) / cos(au)
+  let tv = sin(av) / cos(av)
+  let inv = 1.0 / sqrt(1.0 + tu * tu + tv * tv)
+  if face == 2 {
+    return inv
+  }
+  if face == 3 {
+    return -inv
+  }
+  return tv * inv
+}
+
+pub @shared fn cube_dir_z(face: u32, u: f32, v: f32) -> f32 {
+  let au = u * 0.78539816
+  let av = v * 0.78539816
+  let tu = sin(au) / cos(au)
+  let tv = sin(av) / cos(av)
+  let inv = 1.0 / sqrt(1.0 + tu * tu + tv * tv)
+  if face == 0 {
+    return -tu * inv
+  }
+  if face == 1 {
+    return tu * inv
+  }
+  if face == 2 {
+    return -tv * inv
+  }
+  if face == 3 {
+    return tv * inv
+  }
+  if face == 4 {
+    return inv
+  }
+  return -inv
+}

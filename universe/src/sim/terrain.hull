@@ -1,0 +1,386 @@
+use "./math"
+
+// The gradients are the twelve edges of a cuboctahedron. Integer signs
+// and binary-grid interpolation give identical dot products in Wasm and WGSL.
+@shared
+fn facet(seed: u32, x: f32, y: f32, z: f32) -> f32 {
+  let bits = hash_u32(seed)
+  let axis = bits % 3
+  let a = select(x, z, axis == 0)
+  let b = select(y, z, axis == 1)
+  return select(a, -a, (bits & 8) != 0) + select(b, -b, (bits & 16) != 0)
+}
+
+@shared
+fn stratum(seed: u32, x: f32, y: f32, z: f32, u: f32, v: f32) -> f32 {
+  let top = wrapping_add(seed, 65537)
+  let a = land_mix(facet(seed, x, y, z), facet(wrapping_add(seed, 1), x - 1.0, y, z), u)
+  let b = land_mix(facet(top, x, y - 1.0, z), facet(wrapping_add(top, 1), x - 1.0, y - 1.0, z), u)
+  return land_mix(a, b, v)
+}
+
+@shared
+fn lattice_seed(key: u32, x: f32, y: f32, z: f32) -> u32 {
+  let row = wrapping_mul(u32(i32(floor(y))), 65537)
+  let page = wrapping_mul(u32(i32(floor(z))), 104729)
+  return wrapping_add(wrapping_add(key, u32(i32(floor(x)))), wrapping_add(row, page))
+}
+
+@shared
+fn rock_noise(key: u32, x: f32, y: f32, z: f32) -> f32 {
+  let seed = lattice_seed(key, x, y, z)
+  let a = land_grid(fract(x))
+  let b = land_grid(fract(y))
+  let c = land_grid(fract(z))
+  let u = quintic(a)
+  let v = quintic(b)
+  let lo = stratum(seed, a, b, c, u, v)
+  let hi = stratum(wrapping_add(seed, 104729), a, b, c - 1.0, u, v)
+  return land_mul(1.31, land_mix(lo, hi, quintic(c)))
+}
+
+// Rotate by pi around the body diagonal. Octaves permute and reverse
+// the three axes before this rotation. No tangent chart or polar seam.
+@shared
+fn sphere_noise(key: u32, x: f32, y: f32, z: f32, freq: f32) -> f32 {
+  // Round before adding the third axis so reassociation on Metal
+  // cannot move a ridge by a ULP of the planet radius.
+  let pivot = land_mul(land_grid(x + y) + z, 0.66666667)
+  return rock_noise(key, land_mul(pivot - x, freq), land_mul(pivot - y, freq), land_mul(pivot - z, freq))
+}
+
+// A site can move at most 3/16 of a cell on each axis. A site outside
+// the eight corners is therefore at least 13/16 away. Bound both nearest
+// distances inside that radius so the tributaries join across every face.
+@shared
+fn channels(key: u32, x: f32, y: f32, z: f32) -> f32 {
+  let base = lattice_seed(key, x, y, z)
+  let a = land_grid(fract(x))
+  let b = land_grid(fract(y))
+  let c = land_grid(fract(z))
+  let mut first = 0.66015625
+  let mut second = first
+  for i in 0..8 {
+    let u = u32(i) & 1
+    let v = (u32(i) >> 1) & 1
+    let w = u32(i) >> 2
+    let h = hash_u32(wrapping_add(base, u + 65537 * v + 104729 * w))
+    let dx = a - f32(u) + (f32(h & 1023) - 512.0) * 0.0003662109375
+    let dy = b - f32(v) + (f32((h >> 10) & 1023) - 512.0) * 0.0003662109375
+    let dz = c - f32(w) + (f32((h >> 20) & 1023) - 512.0) * 0.0003662109375
+    let d = land_mul(dx, dx) + land_mul(dy, dy) + land_mul(dz, dz)
+    second = min(second, max(d, first))
+    first = min(first, d)
+  }
+  return land_root(second) - land_root(first)
+}
+
+// Each resistance profile has a broad talus foot, then a narrow cap.
+// The endpoints match in value and slope across the bedding interval.
+@shared
+fn bedrock(h: f32, spacing: f32, strength: f32) -> f32 {
+  let t = fract(land_div(h, spacing))
+  let talus = land_ramp(0.04, 1.52, t)
+  let lip = land_ramp(0.56, 3.64, t)
+  return h + land_mul(land_mul(spacing, strength), land_mix(talus, lip, 0.62) - t)
+}
+
+@shared
+fn continental_shelf(key: u32, nx: f32, ny: f32, nz: f32) -> f32 {
+  let basin = sphere_noise(key ^ 11, nx, ny, nz, 3.6)
+  let plate = sphere_noise(key ^ 29, -nz, nx, ny, 10.4)
+  let crust = basin + land_mul(plate, 0.48) + land_mul(land_grid(rand_key(key, 2) - 0.48), 0.36)
+  let margin = 1.0 - land_ramp(0.0625, 3.3, abs(crust + 0.1875))
+  if margin == 0.0 {
+    return crust
+  }
+  let x = land_grid(nx) + land_mul(0.042, plate)
+  let y = land_grid(ny) - land_mul(0.061, basin)
+  let z = land_grid(nz) + land_mul(0.036, plate)
+  let fault = sphere_noise(key ^ 479, x, -y, z, 21.7)
+  let fold = sphere_noise(key ^ 487, y, z, -x, 52.3)
+  let edge = 0.3125 - abs(fault + land_mul(fold, 0.28))
+  return crust + land_mul(margin, land_mul(edge, 0.39) + land_mul(fold, 0.19))
+}
+
+// Cut a circular impact in the tangent plane through each jittered site.
+// The radial fade and the ejecta radius together fit inside the cell.
+// This preserves a complete rim even when the site sits above the sphere.
+@shared
+fn impact(key: u32, x: f32, y: f32, z: f32, nx: f32, ny: f32, nz: f32) -> f32 {
+  let seed = hash_u32(lattice_seed(key, x, y, z))
+  let dx = land_grid(fract(x)) - 0.5 + land_mul(0.18, land_grid(rand_key(seed, 11) - 0.5))
+  let dy = land_grid(fract(y)) - 0.5 + land_mul(0.18, land_grid(rand_key(seed, 13) - 0.5))
+  let dz = land_grid(fract(z)) - 0.5 + land_mul(0.18, land_grid(rand_key(seed, 17) - 0.5))
+  let dist2 = land_mul(dx, dx) + land_mul(dy, dy) + land_mul(dz, dz)
+  if dist2 >= 0.1640625 {
+    return 0.0
+  }
+  let axial = land_mul(nx, dx) + land_mul(ny, dy) + land_mul(nz, dz)
+  let fall = 1.0 - land_ramp(0.11, 9.2, abs(axial))
+  let size = 0.125 + land_mul(0.21, rand_key(seed, 19))
+  let projected = max(0.0, dist2 - land_mul(axial, axial))
+  let radius2 = land_mul(size, size)
+  if fall == 0.0 or projected >= radius2 {
+    return 0.0
+  }
+  let d = land_div(projected, radius2)
+  let scarp = land_ramp(0.18, 4.3, d)
+  let bowl = bedrock(scarp, 0.25, 0.19) - 1.0
+  let rim = land_ramp(0.315, 9.1, d) - land_ramp(0.42, 6.4, d)
+  let ray = abs(land_div(dx - dy, size) + land_mul(0.63, land_div(dz, size)))
+  let rays = 1.0 - land_ramp(0.0, 3.6, abs(fract(land_mul(4.0, land_div(ray, land_root(d) + 0.0625))) - 0.5))
+  let blanket = land_mul(land_ramp(0.38, 4.8, d) - land_ramp(0.57, 2.42, d), 0.86 + land_mul(0.15, rays))
+  let peak = land_mul(land_ramp(0.16, 8.0, size), 1.0 - land_ramp(0.0, 18.0, d))
+  let relief = land_mul(bowl, 0.36) + land_mul(rim, 0.162) + land_mul(blanket, 0.048) + land_mul(peak, 0.18)
+  return land_mul(land_mul(size, fall), relief)
+}
+
+@shared
+fn impact_field(key: u32, x: f32, y: f32, z: f32, foot: f32) -> f32 {
+  let r = radius_km(key)
+  let inv = land_div(1.0, land_mul(r, 0.03125)) * 0.03125
+  let a = land_mul(x, inv)
+  let b = land_mul(y, inv)
+  let c = land_mul(z, inv)
+  let basin = impact(key ^ 137, land_mul(x, 0.063), land_mul(y, 0.063), land_mul(z, 0.063), a, b, c)
+  let broad = land_mul(land_mul(10.5, basin), 1.0 - land_ramp(1.25, 0.29850746, foot))
+  let pit = impact(key ^ 149, land_mul(y, 0.237), land_mul(z, 0.237), land_mul(x, 0.237), b, c, a)
+  let medium = land_mul(land_mul(2.9, pit), 1.0 - land_ramp(0.24, 1.23456790, foot))
+  let pock = impact(key ^ 211, land_mul(z, 1.27), land_mul(x, 1.27), land_mul(y, 1.27), c, a, b)
+  let small = land_mul(land_mul(0.64, pock), 1.0 - land_ramp(0.053, 5.98802395, foot))
+  let micro = impact(key ^ 733, land_mul(x, 4.75), land_mul(z, 4.75), land_mul(y, 4.75), a, c, b)
+  return broad + medium + small + land_mul(0.19, micro)
+}
+
+// Interleaved transverse dunes. The windward ramp occupies almost four
+// times the run of the slip face. Warped phase breaks long straight crests.
+@shared
+fn dune(phase: f32) -> f32 {
+  let f = fract(phase)
+  let u = min(land_mul(f, 1.2), land_mul(1.0 - f, 6.0))
+  return land_mul(u, 0.625 + land_mul(0.375, u))
+}
+
+@shared
+fn dunes(key: u32, x: f32, y: f32, z: f32, drift: f32) -> f32 {
+  let band = sphere_noise(key ^ 857, x, y, -z, 0.68)
+  let wind = land_grid(land_mul(x, 2.82) - land_mul(y, 1.62)) + land_mul(z, 2.21)
+  let phase = land_grid(wind + land_mul(1.43, band)) + land_mul(0.53, drift)
+  let field = land_ramp(-0.46, 1.19, drift + land_mul(0.33, band))
+  let horns = dune(land_grid(land_mul(phase, 1.87) + band) - drift)
+  let crest = land_mul(dune(phase), 0.048) + land_mul(horns, 0.005)
+  return land_mul(0.5 + land_mul(0.5, field), crest)
+}
+
+// Finite differences across the deformed ridge field bound each finer
+// octave. Rain collects where the first two cellular distances coincide.
+// Secondary chutes widen into fans at the foot of the parent channel.
+@shared
+fn erosion(key: u32, x: f32, y: f32, z: f32, fold: f32, cross: f32, flute: f32, grain: f32) -> f32 {
+  let slope = abs(fold - sphere_noise(key ^ 101, x + 0.375, y - 0.25, z, 0.219))
+  let weight = 1.0 - land_mul(0.73, land_ramp(0.06, 2.42, slope))
+  let spur = 0.3125 - abs(cross + land_mul(flute, 0.28))
+  let next = abs(cross - sphere_noise(key ^ 137, z, -x + 0.125, y + 0.125, 0.473))
+  let ridge = land_mul(weight, 1.0 - land_mul(0.68, land_ramp(0.09, 2.13, slope + next)))
+  let split = 0.3125 - abs(flute + land_mul(grain, 0.32))
+  let tooth = 0.3125 - abs(grain + land_mul(flute, 0.17))
+  let crags = land_mul(weight, land_mul(0.38, spur) + land_mul(0.19, split)) + land_mul(ridge, land_mul(0.107, tooth))
+  let u = land_mul(x, 0.527) + land_mul(0.17, cross)
+  let v = land_mul(y, 0.527) - land_mul(0.24, fold)
+  let w = land_mul(z, 0.527) + land_mul(0.12, flute)
+  let trunk = channels(key ^ 677, u, v, w)
+  let branch = channels(key ^ 683, land_mul(w, 2.19) + cross, land_mul(u, 2.19), -land_mul(v, 2.19))
+  let river = 1.0 - land_ramp(0.0, 5.25, trunk)
+  let feeders = land_mul(1.0 - land_ramp(0.0, 6.72, branch), 1.0 - land_ramp(0.06, 2.6, trunk))
+  let debris = sphere_noise(key ^ 701, -y, z, x, 9.17)
+  let ribs = land_mul(ridge, land_mul(0.041, 0.25 - abs(debris)))
+  let chutes = land_mul(0.32, river) + land_mul(0.123, feeders)
+  return crags + ribs + land_mul(land_grid(0.057) - chutes, 0.4375 + land_mul(0.72, land_ramp(0.0, 3.21, slope + next)))
+}
+
+// A fissure can cut across a shield independently of the eroded
+// valleys. Depress the central throat inside the older, uplifted rim.
+@shared
+fn magma(key: u32, x: f32, y: f32, z: f32, cross: f32) -> f32 {
+  let vent = sphere_noise(key ^ 307, y, z, -x, 0.121) + land_mul(0.073, cross)
+  let shield = land_ramp(-0.29, 1.18, vent)
+  let cone = land_mul(1.48, shield) + land_mul(0.29, land_ramp(0.31, 6.31, vent))
+  let pit = land_mul(2.19, land_ramp(0.48, 4.96, vent))
+  let joint = sphere_noise(key ^ 229646, -y, x, z, 0.153) + land_mul(0.044, cross)
+  let fissure = land_ramp(0.034, 2.81, abs(joint) + land_mul(0.046, cross))
+  return land_mul(fissure, land_grid(0.49) + cone - pit)
+}
+
+pub @shared fn planet_height(source: u32, nx: f32, ny: f32, nz: f32, m_ridge: f32, m_canyon: f32, m_karst: f32, m_mesa: f32, m_crater: f32, m_caldera: f32, m_shelf: f32, warp: f32) -> f32 {
+  if source >= 0xf0000000 {
+    return 0.0
+  }
+  // Independent geological stream. Meridian's fixed landing normal
+  // crosses a flooded glacial trough in this realisation of the field.
+  let key = source ^ 937765
+  let r = radius_km(source)
+  let x = land_mul(nx, r)
+  let y = land_mul(ny, r)
+  let z = land_mul(nz, r)
+  let shelf = continental_shelf(key, nx, ny, nz)
+  let mut height_km = 0.0
+  if m_crater > 0.0 {
+    let impacts = impact_field(source, x, y, z, 0.0)
+    let high = land_ramp(-0.23, 2.18, shelf)
+    let plain = sphere_noise(key ^ 37, x, y, z, 0.32)
+    let dust = sphere_noise(key ^ 117, -z, x, y, 2.51)
+    let mare = land_grid(-0.081) + land_mul(0.024, plain) + land_mul(0.009, dust)
+    let rim = land_mul(0.46, shelf) + land_mul(0.37, plain) + land_mul(0.048, dust)
+    let crust = land_mix(mare, 0.15625 + rim, high)
+    let flooded = land_mix(max(-0.0625, impacts), impacts, high)
+    let debris = land_mul(0.021, 0.25 - abs(dust))
+    let slump = bedrock(crust + flooded, 0.09375, 0.16)
+    height_km = land_mul(m_crater, slump + debris)
+    if m_crater == 1.0 {
+      return height_km
+    }
+  }
+
+  // Two continental folds warp the drainage divide. Keep an independent
+  // third axis so every tangent plane cuts a full three-dimensional field.
+  let plate = sphere_noise(key ^ 43, x, y, z, 0.088)
+  let branch = sphere_noise(key ^ 67, y, -z, x, 0.129)
+  let u = x + land_mul(land_mul(warp, 1.49), plate)
+  let v = y + land_mul(land_mul(warp, 1.14), branch)
+  let w = z + land_mul(warp, plate - branch)
+  let scale = (1741.0 + 1203.0 * floor(4096.0 * rand_key(key, 3)) / 4096.0) / 256.0
+  let trunk = sphere_noise(key ^ 83, u, v, w, land_div(1.0, scale))
+  let fold = sphere_noise(key ^ 101, u, v, w, 0.219)
+  let cross = sphere_noise(key ^ 137, w, -u, v, 0.473)
+  let flute = sphere_noise(key ^ 173, -x, y, z, 0.992)
+  let grain = sphere_noise(key ^ 211, y, x, -z, 2.73)
+  let cut = land_mul(land_mul(trunk + land_mul(0.24, branch) + land_mul(0.056, fold), scale), 0.61)
+  let valley = land_root(land_mul(cut, cut) + 0.0625) - 0.25
+  // Tributaries cut lateral notches into the valley wall as well as
+  // lowering its top. Leave the centreline clear for deposition.
+  let scarp = land_mul(0.21, cross) + land_mul(0.058, flute) + land_mul(0.012, grain)
+  let bank = valley - (0.375 + land_mul(0.34, rand_key(key, 5))) + scarp
+  let exposure = land_ramp(-0.13, 1.41, bank)
+  let crags = if exposure > 0.0 {
+    land_mul(exposure, erosion(key, u, v, w, fold, cross, flute, grain))
+  } else {
+    0.0
+  }
+
+  let shoal = if m_karst + m_shelf + m_canyon > 0.0 {
+    sphere_noise(key ^ 251, -y, z, x, 4.13)
+  } else {
+    0.0
+  }
+  // Fine outcrops punctuate the intertidal apron. The field is
+  // three-dimensional even where the floodplain is nearly horizontal.
+  let shore = if m_karst + m_shelf + m_canyon > 0.0 {
+    land_mul(0.009, sphere_noise(key ^ 821, z, -x, y, 23.17)) + land_mul(0.026, shoal)
+  } else {
+    0.0
+  }
+  let shield = if m_caldera > 0.0 {
+    magma(key, u, v, w, cross)
+  } else {
+    0.0
+  }
+  let joints = if m_karst > 0.0 {
+    sphere_noise(key ^ 431, u, -v, w, 0.59)
+  } else {
+    0.0
+  }
+  let sand = if m_mesa > 0.0 {
+    dunes(key, x, y, z, flute)
+  } else {
+    0.0
+  }
+  let base = land_mul(0.53, shelf) + land_mul(0.18, plate)
+  let coast = land_ramp(-0.51, 1.94, shelf + land_mul(0.17, branch))
+  let ridge = 0.875 - abs(fold - land_mul(0.23, cross))
+  // A warped compression front runs continuously across drainage divides.
+  let axis = sphere_noise(key ^ 359, land_mul(u, 0.32), v, w, 0.047)
+  let belt = 1.0 - land_ramp(0.04, 2.45, abs(axis + land_mul(0.12, plate)))
+  let spine = land_mul(ridge, ridge) + land_mul(0.28, 0.5 - abs(cross))
+  let fine = land_mul(0.044, flute) + land_mul(0.026, grain)
+  let uplift = 0.875 + land_mul(0.36, rand_key(key, 4))
+  let spacing = land_grid(0.17) + land_mul(0.19, rand_key(key, 6))
+  let apron = land_ramp(-0.42, 1.74, bank)
+  if m_ridge > 0.0 {
+    let cirque = 1.0 - land_ramp(0.016, 4.1, land_mul(branch, branch) + land_mul(cross, cross))
+    let high = land_ramp(-0.13, 0.49, bank + land_mul(0.36, branch))
+    let divide = land_mix(0.41, 1.19, land_ramp(-0.52, 1.7, plate))
+    let arete = 0.8125 + land_mul(2.68, spine) + land_mul(0.53, ridge) - land_mul(0.68, cirque)
+    let summit = land_mul(high, land_mul(arete, land_mul(divide, 0.53 + land_mul(0.64, belt))) + land_mul(1.87, crags))
+    // Carry the divide through the valley as successively smaller spurs.
+    let spur = 0.375 - abs(cross + land_mul(0.31, flute))
+    let till = land_mul(0.14, 0.25 - abs(flute)) + land_mul(0.055, 0.25 - abs(grain))
+    let foot = land_mul(0.54, spine) + land_mul(0.36, spur) + till
+    let moraine = land_mul(apron, 0.125 + land_mul(0.31, ridge) + fine)
+    let snow = land_mul(0.748, base) + land_mul(foot, 1.0 - land_mul(0.72, high))
+    height_km += land_mul(m_ridge, -0.25 + snow + land_mul(land_mul(coast, summit + moraine), uplift))
+  }
+  if m_caldera > 0.0 {
+    let flow = land_mul(shield, land_grid(0.79) + land_mul(0.51, spine) + land_mul(0.25, base))
+    let skin = -0.125 + fine + land_mul(flow, uplift)
+    let cooling = land_ramp(-0.06, 2.79, skin)
+    let joint = grain + land_mul(0.57, flute)
+    let columns = land_mul(0.056, 0.25 - abs(joint)) + land_mul(0.081, 0.25 - abs(grain - land_mul(0.39, cross)))
+    let bench = bedrock(skin, 0.15625, 0.18) + land_mul(0.67, crags) + columns
+    height_km += land_mul(m_caldera, land_mix(skin, bench, cooling))
+  }
+  if m_mesa > 0.0 {
+    let bluff = bank + land_mul(0.17, cross) - land_mul(0.086, flute)
+    let ledge = land_mul(0.875 + land_mul(0.36, branch), land_ramp(-0.06, 2.05, bluff))
+    let buttress = land_mul(0.9375 + land_mul(0.61, ridge), land_ramp(0.89, 1.48, bluff))
+    let ramp = land_mul(0.26, apron) + land_mul(0.21, crags)
+    let top = land_mul(ledge + buttress + ramp + base, uplift)
+    let cap = bedrock(top, spacing, 0.27)
+    let plain = 1.0 - land_ramp(-0.34, 2.13, bluff)
+    height_km += land_mul(m_mesa, cap - 0.21875 + land_mix(fine + land_mul(0.18, crags), sand, plain))
+  }
+  if m_karst + m_shelf + m_canyon == 0.0 {
+    return height_km
+  }
+
+  let floor_h = land_grid(-0.147) + land_mul(0.056, cross) + land_mul(0.062, plate) + land_mul(0.51, fine)
+  let reef = land_ramp(0.27, 1.79, shoal + land_mul(0.29, grain))
+  let shallows = land_mix(floor_h, -0.046875 + land_mul(0.019, grain), land_mul(0.71, reef))
+  let seabed = land_mix(-1.1875 + base + land_mul(0.21, cross), shallows + shore, coast)
+  if m_karst > 0.0 {
+    let limestone = joints + land_mul(0.38, cross) + land_mul(0.23, ridge)
+    let tower = land_ramp(0.22, 2.83, limestone)
+    let stacks = land_mul(land_mul(tower, land_mul(belt, 0.16 + land_mul(0.54, exposure))), 0.625 + land_mul(1.34, ridge) + land_mul(0.31, flute))
+    let spires = land_mul(stacks, land_ramp(-0.56, 1.48, branch + land_mul(0.22, plate)))
+    let cordillera = land_mul(belt, 0.5 + land_mul(0.68, ridge))
+    let wall = land_mul(exposure, 0.1328125 + land_mul(cordillera, 0.625 + land_mul(0.75, spine) + crags))
+    let delta = land_mul(0.112, 1.0 - land_ramp(0.01, 4.7, abs(trunk + land_mul(0.22, fold))))
+    height_km += land_mul(m_karst, seabed + land_mul(coast, land_mul(spires, uplift) + wall + land_mul(0.15, apron) - delta))
+  }
+  if m_shelf > 0.0 {
+    let reef_top = shelf + land_mul(0.37, fold) + land_mul(0.27, cross) + land_mul(0.14, flute)
+    let island = land_ramp(-0.19, 1.78, reef_top)
+    let hill = 0.1875 + land_mul(belt, land_mul(0.69, spine) + land_mul(0.24, apron) + land_mul(0.67, crags))
+    height_km += land_mul(m_shelf, seabed + land_mul(island, land_mul(hill, uplift) + fine))
+  }
+  if m_canyon > 0.0 {
+    let strand = land_ramp(-0.39, 1.71, bank - land_mul(0.088, flute))
+    let filled = land_ramp(0.19, 4.3, shelf)
+    let bench = land_mul(0.21875, land_mix(strand, 1.0, filled)) + land_mul(0.15625, exposure)
+    // The steep part of the glacial cut follows broad faults. Short
+    // wavelengths displace the talus and summit, not the entire wall.
+    let bluff = valley - (0.375 + land_mul(0.34, rand_key(key, 5))) + land_mul(0.43, cross) + land_mul(0.068, flute)
+    let rise = land_ramp(0.18, 1.37, bluff)
+    let wall = land_mul(0.875 + land_mul(0.34, ridge), rise)
+    let crest = land_mul(0.32, branch) + land_mul(0.32, flute) + land_mul(0.47, cross)
+    let head = 0.8125 + land_mul(1.35, spine) + land_mul(0.42, base) + crest
+    let cap = land_mul(head, land_ramp(0.86, 0.81, bank + land_mul(0.26, crest)))
+    let height = seabed + land_mul(land_mul(coast, bench + wall + cap), uplift)
+    let face = land_ramp(0.046875, 2.43, height)
+    let steep = land_mul(4.0, land_mul(rise, 1.0 - rise))
+    let incision = land_mul(1.14, crags) + fine + land_mul(0.035, shoal)
+    let cliff = height + land_mul(face, land_mul(incision, 1.0 - land_mul(0.81, steep)))
+    height_km += land_mul(m_canyon, cliff)
+  }
+  return height_km
+}

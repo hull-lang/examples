@@ -1,0 +1,81 @@
+use "./flight"
+use "./galaxymap"
+
+// Walk each giant's satellites immediately after their parent. Smaller
+// worlds retain their separate moon selector. End the circuit at the suns.
+pub action select_target(direction: i32) effects pure {
+  if Helm.drive > 0.0 or Helm.mode == Motion.Transfer or direction == 0 {
+    return
+  }
+  let current = clamp(Flight.target_id, 0, 26)
+  let parent = current & 7
+  let count = clamp(System.planet_count, 3, 6)
+  let last = count - 1
+  let final_star = 23 + clamp(System.star_count, 1, 2)
+  Helm.tour = 0
+  if direction > 0 {
+    if current >= 24 {
+      Flight.target_id = if current < final_star {
+        current + 1
+      } else {
+        0
+      }
+    } else if current < 16 and Bodies.climate[parent] == 7 and Bodies.radius[clamp(current + 8, 8, 23)] > 0.0 {
+      Flight.target_id = current + 8
+    } else {
+      Flight.target_id = if parent == last {
+        24
+      } else {
+        parent + 1
+      }
+    }
+  } else if current > 24 {
+    Flight.target_id = current - 1
+  } else if current == 0 {
+    Flight.target_id = final_star
+  } else if current >= 8 and current < 24 and Bodies.climate[parent] == 7 {
+    Flight.target_id = current - 8
+  } else {
+    let prev = if current == 24 {
+      last
+    } else {
+      (parent + last) % count
+    }
+    let planet = clamp(prev, 0, 7)
+    Flight.target_id = if Bodies.climate[planet] == 7 and Bodies.radius[planet + 8] > 0.0 {
+      planet + select(8, 16, Bodies.radius[planet + 16] > 0.0)
+    } else {
+      prev
+    }
+  }
+}
+
+// The three banks share one planet index. Skip absent outer satellites.
+pub action select_moon() effects pure {
+  if Helm.drive > 0.0 or Helm.mode == Motion.Transfer or MapState.open == 1 or Flight.target_id >= 24 {
+    return
+  }
+  let current = clamp(Flight.target_id, 0, 26)
+  let next = clamp(current + 8, 0, 23)
+  Flight.target_id = if current < 16 and Bodies.radius[next] > 0.0 {
+    next
+  } else {
+    current & 7
+  }
+  Helm.tour = 0
+}
+
+fn destination(slot: i32) -> i32 {
+  let last = clamp(System.planet_count, 1, 6) - 1
+  if slot >= 24 and slot < 27 {
+    return min(slot, 23 + clamp(System.star_count, 1, 2))
+  }
+  if slot >= 8 and slot < 24 {
+    let body = clamp(slot, 8, 23)
+    if Bodies.radius[body] > 0.0 {
+      return body
+    }
+    return min(slot & 7, last)
+  }
+  return clamp(slot, 0, last)
+}

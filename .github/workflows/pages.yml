@@ -41,6 +41,13 @@ jobs:
           bun install --frozen-lockfile
           bun run build
 
+      - name: Build Universe
+        working-directory: universe
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile
+          bun run build
+
       - name: Build Helm & Hull
         working-directory: helm-and-hull
         run: |
@@ -53,11 +60,12 @@ jobs:
         run: |
           set -euo pipefail
           rm -rf _site
-          mkdir -p _site/assets _site/cosmos _site/helm-and-hull
+          mkdir -p _site/assets _site/cosmos _site/helm-and-hull _site/universe
           cp site/index.html _site/index.html
           cp assets/* _site/assets/
           cp -R cosmos/dist/public/. _site/cosmos/
           cp -R helm-and-hull/dist/app/. _site/helm-and-hull/
+          cp -R universe/dist/public/. _site/universe/
           touch _site/.nojekyll
 
       - name: Upload Pages artifact

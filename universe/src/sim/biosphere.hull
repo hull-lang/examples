@@ -1,0 +1,92 @@
+use "./astrophysics"
+
+// Trilinear value noise in a sheared eight-sector lattice. Split each
+// address before converting to float, including across the i32 wrap.
+fn arm_noise(x: i32, y: i32, z: i32, u: f32, v: f32) -> f32 {
+  let a = x & 536870911
+  let b = (x + 1) & 536870911
+  let c = y & 536870911
+  let d = (y + 1) & 536870911
+  let k = z & 536870911
+  let low = mix(rand_f32(sector_key(a, c, k, 663)), rand_f32(sector_key(b, c, k, 663)), u)
+  let high = mix(rand_f32(sector_key(a, d, k, 663)), rand_f32(sector_key(b, d, k, 663)), u)
+  return mix(low, high, v)
+}
+
+pub fn galactic_field(sx: i32, sy: i32, sz: i32) -> f32 {
+  let east = wrapping_add(sx, 48)
+  let x = wrapping_add(east, sz)
+  let y = wrapping_sub(sy, east)
+  let z = sz
+  let u = fade(f32(x & 7) / 8.0)
+  let v = fade(f32(y & 7) / 8.0)
+  let w = fade(f32(z & 7) / 8.0)
+  let lo = arm_noise(x >> 3, y >> 3, z >> 3, u, v)
+  let hi = arm_noise(x >> 3, y >> 3, (z >> 3) + 1, u, v)
+  let metal = cosmos_metallicity(sx, sy, sz)
+  return smoothstep(0.12, 0.89, mix(lo, hi, w) * 0.72 + metal * 0.34)
+}
+
+fn ocean_fraction(key: u32) -> f32 {
+  let liquid = liquid_kind(key)
+  if liquid == 0 or liquid == 4 {
+    return 0.0
+  }
+  return smoothstep(0.0, 1.0, volatile_inventory(key))
+}
+
+fn evaporation_flux(key: u32, ocean: f32, temp: f32, pressure: f32, flux: f32, albedo: f32, tide: f32) -> f32 {
+  if ocean <= 0.0 or pressure <= 0.0 {
+    return 0.0
+  }
+  let methane = liquid_kind(key) == 3
+  let vapour = saturation_bar(temp, methane)
+  let e_aer = ocean * vapour / sqrt(temp * pressure)
+  // Power in units of the mean incident solar flux at 1 AU. Convert
+  // latent heat (MJ/kg) to the same flux scale as the aerodynamic term.
+  let power = max(0.0, flux * (1.0 - albedo) + tide / 340.25)
+  let latent = select(2.45, 0.51, methane)
+  let e_rad = 0.011 * ocean * power / latent
+  // Budyko n=2. Neither moisture supply nor available heat can be exceeded.
+  return e_aer * e_rad / sqrt(e_aer * e_aer + e_rad * e_rad + 1e-12)
+}
+
+// A liquid-bearing substrate can survive under a frozen crust or below
+// the water table. It does not create a sea, rain or surface evaporation.
+// The giant equivalent is a temperate, condensing pressure layer.
+fn habitat_quality(bio_seed: u32, liquid: u32, giant: bool, moon: bool, temp: f32, pressure: f32, retention: f32, gravity: f32, flux: f32, tide: f32) -> f32 {
+  if liquid == 4 or pressure <= 0.003 {
+    return 0.0
+  }
+  // A tidally warmed brine layer under ice can remain liquid even
+  // when the exposed photosphere is deep in the frozen regime.
+  let brine = smoothstep(select(170.0, 162.0, moon), 249.0, temp + min(65.0, tide * 13.0)) * (1.0 - smoothstep(314.0, 382.0, temp))
+  let seep = brine * (0.52 + 0.43 * volatile_inventory(bio_seed))
+  let solvent = select(select(seep, 1.0, liquid != 0), 0.78 * smoothstep(91.0, 178.0, temp), giant)
+  let gradient = flux + tide / 340.25
+  let energy = sqrt(gradient / (0.08 + gradient)) * (1.0 - smoothstep(2.0, 6.0, gradient))
+  let spin = 0.36 + 0.64 * rand_key(formation_key(bio_seed), 57)
+  // Close satellites also lie inside the parent magnetosphere.
+  let dynamo = min(1.0, sqrt(spin * gravity / 4.8 + select(0.0, 0.75, moon)))
+  let shield = retention * sqrt(pressure / (pressure + 0.024))
+  return solvent * energy * shield * dynamo
+}
+
+fn life_tier(score: f32) -> u32 {
+  if score < 0.166 {
+    return 0
+  }
+  if score < 0.217 {
+    return 1
+  }
+  return select(u32(2), u32(3), score >= 0.502)
+}
+
+fn land_habitat(kind: u32, temp: f32, gravity: f32, ocean: f32) -> bool {
+  return kind != 7 and ocean < 0.89 and gravity < 21.57463 and temp > 211.0 and temp < 352.0
+}
+
+fn gas_density(key: u32, temp: f32, pressure: f32) -> f32 {
+  let molar = select(0.028014, 0.002016, biome(key) == 7)
+  return pressure * 100000.0 * molar / (8.3144626 * temp)
+}

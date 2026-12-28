@@ -1,0 +1,313 @@
+use "./stellar"
+use "./palette"
+
+// Rows 0..7 are planets; rows 8..15 and 16..23 are full visitable moons!
+@layout(aosoa4)
+hull Orbits[24] {
+  axis: [24]f32
+  epoch: [24]f32
+  motion: [24]f32
+  mean: [24]f32
+  tilt_sin: [24]f32
+  tilt_cos: [24]f32
+}
+
+// Independent multiply/add rows stay SIMD-tunable. The previous phase
+// is never an input, including after a sector rebase or a time seek.
+pub @tune(tile: [16, 0], unroll: [1, 2, 4]) action orbit_step(time: f32) effects pure {
+  for i in 0..Orbits.cap {
+    Orbits.mean[i] = Orbits.epoch[i] + Orbits.motion[i] * time
+  }
+}
+
+pub action ephemeris(time: f32) effects pure {
+  orbit_step(time)
+  for i in 0..Orbits.cap {
+    let parent = i & 7
+    // Range-reduce before Newton. A small eccentric correction can be
+    // lost to f32 cancellation after many revolutions. The dyadic high
+    // part of tau keeps the large product exact through 16,384 turns.
+    let raw = Orbits.mean[i]
+    let turns = floor(raw * 0.159154943)
+    let mean = (raw - turns * 6.28125) - turns * 0.00193530718
+    let e = Bodies.eccentricity[i]
+    let mut anomaly = mean
+    for k in 0..2 {
+      anomaly -= (anomaly - mean - e * sin(anomaly)) / (1.0 - e * cos(anomaly))
+    }
+    let p = Orbits.axis[i] * (cos(anomaly) - e)
+    let q = Orbits.axis[i] * sqrt(1.0 - e * e) * sin(anomaly)
+    let y = q * Orbits.tilt_sin[i]
+    let z = q * Orbits.tilt_cos[i]
+    if i < 8 {
+      Bodies.pos[i].x = p
+      Bodies.pos[i].y = y
+      Bodies.pos[i].z = z
+    } else {
+      Bodies.pos[i].x = Bodies.pos[parent].x + p
+      Bodies.pos[i].y = Bodies.pos[parent].y + y
+      Bodies.pos[i].z = Bodies.pos[parent].z + z
+    }
+  }
+  if System.star_count >= 2 {
+    let raw = System.sun2_motion * time
+    let turns = floor(raw * 0.159154943)
+    let theta = (raw - turns * 6.28125) - turns * 0.00193530718
+    let c = cos(theta)
+    let s = sin(theta)
+    let ex = System.sun2_epoch.x
+    let ez = System.sun2_epoch.z
+    let nx = ex * c - ez * s
+    let nz = ex * s + ez * c
+    System.sun2_pos.x = nx
+    System.sun2_pos.y = System.sun2_epoch.y
+    System.sun2_pos.z = nz
+    Bodies.pos[25].x = nx
+    Bodies.pos[25].y = System.sun2_epoch.y
+    Bodies.pos[25].z = nz
+  }
+}
+
+fn seed_orbit(slot: i32, radius: f32, angle: f32, tilt: f32, rate: f32) effects pure {
+  let i = clamp(slot, 0, 23)
+  Orbits.axis[i] = radius
+  Orbits.epoch[i] = angle
+  Orbits.motion[i] = rate
+  Orbits.tilt_sin[i] = sin(tilt)
+  Orbits.tilt_cos[i] = cos(tilt)
+}
+
+pub fn seed_system(x: i32, y: i32, z: i32) effects pure {
+  System.len = 1
+  System.sx = x
+  System.sy = y
+  System.sz = z
+  let east = wrapping_add(x, 5403048)
+  let star = star_seed(x, y, z)
+  let chart = sector_key(z, east, y, 9643)
+  System.star = star
+  System.chart = chart
+  System.habitability = galactic_field(x, y, z)
+  System.planet_count = 3 + i32(chart & 3)
+
+  let cls1 = star_class(star)
+  System.spectral = cls1
+  System.light.x = star_r(cls1)
+  System.light.y = star_g(cls1)
+  System.light.z = star_b(cls1)
+  System.power = 0.95 + rand_key(star, 14) * 0.55
+
+  let is_origin = x == 0 and y == 0 and z == 0
+  let s_count = select(1, 2, binary_system(star, is_origin))
+  System.star_count = s_count
+  let star2 = hash_u32(star ^ 99173)
+  let cls2 = if is_origin {
+    5
+  } else {
+    star_class(star2)
+  }
+  System.spectral2 = cls2
+  System.light2.x = star_r(cls2)
+  System.light2.y = star_g(cls2)
+  System.light2.z = star_b(cls2)
+  System.power2 = if s_count >= 2 {
+    0.42 + rand_key(star2, 14) * 0.42
+  } else {
+    0.0
+  }
+  let sep_a = if is_origin {
+    1.15
+  } else {
+    rand_key(star2, 2) * 6.2831853
+  }
+  let primary = star_radius_km(cls1)
+  let secondary = star_radius_km(cls2)
+  // Wide detached binaries: stars stay separated across planetary skies
+  // instead of crowding each other like a star and moon.
+  let pair = primary + secondary
+  let d2 = max(star_spacing(primary, secondary), max(6.5 * pair, 68000.0))
+  let sep_r = if is_origin {
+    115000.0
+  } else {
+    d2 + rand_key(star2, 3) * max(55000.0, 4.0 * pair)
+  }
+  let h2 = if is_origin {
+    22000.0
+  } else {
+    (rand_key(star2, 4) - 0.35) * sep_r * 0.28
+  }
+  System.sun2_epoch.x = cos(sep_a) * sep_r
+  System.sun2_epoch.y = h2
+  System.sun2_epoch.z = sin(sep_a) * sep_r
+  System.sun2_pos.x = System.sun2_epoch.x
+  System.sun2_pos.y = System.sun2_epoch.y
+  System.sun2_pos.z = System.sun2_epoch.z
+  let total_mass = system_mass(star, is_origin)
+  let sep_3d = sqrt(sep_r * sep_r + h2 * h2)
+  if s_count > 1 {
+    System.sun2_motion = 0.012 * sqrt(total_mass / 1.98847e30) * pow(50000.0 / sep_3d, 1.5)
+    binary_shape(primary, secondary, sep_3d)
+  } else {
+    System.sun2_motion = 0.0
+    System.l1 = 0.0
+    System.lobe_a.x = 1.0
+    System.lobe_a.y = 0.0
+    System.lobe_a.z = 0.0
+    System.lobe_b.x = 1.0
+    System.lobe_b.y = 0.0
+    System.lobe_b.z = 0.0
+  }
+
+  let l1 = star_luminosity(cls1)
+  let l2 = select(0.0, star_luminosity(cls2), s_count >= 2)
+  let lum = l1 + l2
+  System.luminosity = lum
+  System.spectrum.x = (l1 * System.light.x + l2 * System.light2.x) / lum
+  System.spectrum.y = (l1 * System.light.y + l2 * System.light2.y) / lum
+  System.spectrum.z = (l1 * System.light.z + l2 * System.light2.z) / lum
+
+  Orbits.len = Orbits.cap
+  Bodies.len = Bodies.cap
+  Bodies.key[24] = star
+  Bodies.key[25] = star2
+  Bodies.radius[24] = primary
+  Bodies.radius[25] = if s_count >= 2 {
+    secondary
+  } else {
+    0.0
+  }
+  Bodies.pos[24].x = 0.0
+  Bodies.pos[24].y = 0.0
+  Bodies.pos[24].z = 0.0
+  Bodies.pos[25].x = System.sun2_pos.x
+  Bodies.pos[25].y = System.sun2_pos.y
+  Bodies.pos[25].z = System.sun2_pos.z
+  let mut clear = 0.0
+  for i in 24..26 {
+    Bodies.bio_seed[i] = Bodies.key[i]
+    Bodies.climate[i] = 8
+    Bodies.pole[i].y = 1.0
+    if Bodies.radius[i] > 0.0 {
+      let extent = sqrt(Bodies.pos[i].x * Bodies.pos[i].x + Bodies.pos[i].y * Bodies.pos[i].y + Bodies.pos[i].z * Bodies.pos[i].z)
+      clear = max(clear, extent + 2.15 * Bodies.radius[i] + 2600.0)
+    }
+  }
+  // One conversion per system. Normalize the luminosity range from
+  // white dwarfs to supergiants, preserving all relative AU intervals.
+  let last = u32(System.planet_count - 1)
+  let edge = orbit_au(chart, lum, raw_planet(east, y, z, last), last, is_origin)
+  let scale = 95000.0 / pow(0.65 * pow(lum, 0.46), 0.72)
+  let edge_scale = pow(edge, 0.72)
+  let k_au = clamp(scale, 155000.0 / edge_scale, 460000.0 / edge_scale)
+  System.orbit_clear = clear
+  System.orbit_scale = k_au
+  let mut prev_apo = 0.0
+  for i in 0..8 {
+    let core = raw_planet(east, y, z, u32(i))
+    let au = orbit_au(chart, lum, core, u32(i), is_origin)
+    let flux = insolation(lum, au)
+    let key = world_key(core, u32(i), flux, lum, is_origin)
+    let path = key ^ chart
+    let orbit = clear + k_au * pow(au, 0.72)
+    let angle = rand_key(path, 1) * 6.2831853
+    let tilt = (rand_key(path, 2) - 0.5) * 0.34
+    let mut eccentricity = orbit_eccentricity(key, is_origin)
+    if i > 0 and orbit * (1.0 - eccentricity) <= prev_apo * 1.01 {
+      eccentricity = max(0.0, 1.0 - prev_apo * 1.01 / orbit)
+    }
+    prev_apo = orbit * (1.0 + eccentricity)
+    seed_orbit(i, orbit, angle, tilt, 0.012 * sqrt(total_mass / 1.98847e30) * pow(50000.0 / orbit, 1.5))
+    Bodies.key[i] = key
+    Bodies.bio_seed[i] = Bodies.key[i]
+    let r = radius_km(key)
+    let giant = biome(key) == 7
+    Bodies.radius[i] = if i < System.planet_count {
+      r
+    } else {
+      0.0
+    }
+    let node = rand_key(key, 8) * 6.2831853 + 0.918 - 0.96 * is_lava_world(key)
+    let axial = 1.554 - 1.15 * rand_key(key, 9)
+    Bodies.pole[i].x = sin(node) * cos(axial)
+    Bodies.pole[i].y = sin(axial)
+    Bodies.pole[i].z = cos(node) * cos(axial)
+    Bodies.inner[i] = 1.2 + 0.3 * rand_key(key, 10)
+    Bodies.outer[i] = 2.0 + 0.62 * rand_key(key, 11)
+    if giant {
+      Bodies.inner[i] = 1.098 + 0.369 * rand_key(key, 10)
+      Bodies.outer[i] = 2.53 + 0.33 * rand_key(key, 11)
+    }
+    let km = r * select(20.0, 64.0, giant)
+    seed_physics(i, km, au, flux, bond_albedo(core), 0.0, eccentricity, 0.0, 0.0)
+    let hill = hill_km(Bodies.mass_kg[i], total_mass, au, eccentricity)
+    let roche = roche_km(key, Bodies.mass_kg[i])
+    Bodies.hill_km[i] = hill
+    Bodies.roche_km[i] = roche
+    Bodies.density[i] = 0.0
+    if ring_source(key, Bodies.equilibrium_k[i], km, hill, roche, is_origin) {
+      Bodies.outer[i] = min(Bodies.outer[i], roche / km)
+      Bodies.density[i] = select(0.62 + rand_key(key, 13) * 0.54, 1.04 + 0.51 * rand_key(key, 13), giant)
+    }
+    seed_dna(i, key, false, is_origin)
+    for k in 1..3 {
+      let j = clamp(i + k * 8, 8, 23)
+      let raw = hash_u32(key ^ u32(k))
+      let type_bits = if k == 1 {
+        u32(0)
+      } else {
+        1 + (raw & 1)
+      }
+      let shape = select((raw & 0x0fffff80) | 0xe0000003, (raw & 0x0ffffffc) | 0xe0000000 | type_bits, is_origin)
+      let orbit_r = 1.85 + 1.55 * f32(k) + rand_key(shape, select(u32(156), u32(1), is_origin)) * 0.72
+      let separation = km * orbit_r
+      // Display radii exaggerate the smaller satellites. Size the
+      // physical companions from their mass reservoir instead. Large
+      // satellites have damped eccentricities after circularization.
+      let u_size = rand_key(formation_key(shape), 1)
+      let sibling = km * (0.38 + 0.26 * u_size)
+      let size = select(select(sibling, 2160.0 + 2640.0 * u_size, giant), radius_km(shape) * 16.0, is_origin)
+      let ecc = select(0.2, 1.0, is_origin) * (0.0001 + select(0.0018, 0.022, giant) * pow(rand_key(raw, 3), 3.0))
+      let response = 0.0005 + 0.018 * rand_key(raw, 4)
+      let tide = tidal_flux(Bodies.mass_kg[i], separation, size, ecc, response)
+      let albedo = bond_albedo(raw)
+      let temp = equilibrium(flux, albedo, tide)
+      let kg = body_mass(size, shape, temp < 190.0)
+      let pressure = column_pressure(shape, kg, size, temp)
+      let surface = surface_kelvin(temp, pressure)
+      // Tidal volcanism affects the substrate long before heat can
+      // sustain exposed melt. Volcanic coasts may also have cold seas.
+      let liquid = select(solvent_kind(surface, pressure, shape), u32(4), tide > 170.0)
+      let rock = select(u32(3), u32(0), pressure <= 0.003)
+      let crust = select(select(rock, u32(1), surface < 230.0 or liquid != 0), u32(2), tide > 2.0 or liquid == 4)
+      let moon = select(shape | (crust << 2) | (liquid << 4), shape, is_origin)
+      let moon_tilt = (rand_key(moon, 2) - 0.5) * 0.28
+      // At the initial epoch the inner moon sees the lit hemisphere of
+      // its giant. The outer moon starts at an independent orbital phase.
+      let u = rand_key(moon, 449)
+      let phase = if giant and k == 1 {
+        angle + 1.78 + 0.73 * u
+      } else {
+        u * 6.2831853 + 0.16
+      }
+      seed_orbit(j, r * orbit_r, phase, moon_tilt, 0.14 / pow(orbit_r, 1.5))
+      Bodies.key[j] = moon
+      Bodies.bio_seed[j] = Bodies.key[j]
+      // Test apoapsis against the parent's smallest Hill sphere. Dropping
+      // the orbit keeps two moons from being clamped onto the same track.
+      let stable = separation * (1.0 + ecc) <= 0.49 * hill
+      let visible = stable and separation <= 0.48 * hill and i < System.planet_count and (giant or k == 1 or (key & 1) == 1)
+      Bodies.radius[j] = if visible {
+        radius_km(moon)
+      } else {
+        0.0
+      }
+      Bodies.pole[j].x = 0.0
+      Bodies.pole[j].y = cos(moon_tilt)
+      Bodies.pole[j].z = sin(moon_tilt)
+      Bodies.density[j] = 0.0
+      seed_physics(j, size, au, flux, albedo, separation, ecc, response, tide)
+      seed_dna(j, moon, true, is_origin)
+    }
+  }
+  ephemeris(0.0)
+}

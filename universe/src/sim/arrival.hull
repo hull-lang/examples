@@ -1,0 +1,212 @@
+use "./vista_nn"
+
+// Follow the great circle in a linear combination of forward and right.
+// The vista sampler and the pilot use the same ground truth in kilometres.
+fn terrain_ray(slot: i32, forward: f32, right: f32) -> f32 {
+  let i = clamp(slot, 0, 23)
+  let d = sqrt(forward * forward + right * right)
+  let tx = Flight.tangent.x
+  let ty = Flight.tangent.y
+  let tz = Flight.tangent.z
+  let a = forward / d
+  let b = right / d
+  let x = a * tx + b * (ty * Flight.normal.z - tz * Flight.normal.y)
+  let y = a * ty + b * (tz * Flight.normal.x - tx * Flight.normal.z)
+  let z = a * tz + b * (tx * Flight.normal.y - ty * Flight.normal.x)
+  return terrain_along(i, d / Bodies.radius[i], x, y, z)
+}
+
+fn vista_pose(slot: i32, k: i32) effects pure {
+  let i = clamp(slot, 0, 7)
+  let x = -Bodies.pos[i].x
+  let y = -Bodies.pos[i].y
+  let z = -Bodies.pos[i].z
+  let d = max(0.001, sqrt(x * x + z * z))
+  let key = Bodies.key[i]
+  let inlet = Bodies.climate[i] <= 1
+  let coastal = inlet or Bodies.climate[i] == 4 or Bodies.climate[i] == 6
+  let a = if inlet {
+    0.16 + 0.51 * rand_key(key, u32(k + 6100)) - atan2(y, d)
+  } else if coastal {
+    0.11 + 0.47 * rand_key(key, u32(k + 6100)) - atan2(y, d)
+  } else {
+    0.24 + 0.16 * rand_key(key, 37) - atan2(y, d)
+  }
+  let s = sin(a)
+  let c = cos(a)
+  orient(s * x / d, c, s * z / d, c * x / d, -s, c * z / d)
+  let delta = (rand_key(key, u32(k + 200)) - 0.5) * 2.2
+  travel_dir(delta, -z / d, 0.0, x / d)
+  let sweep = select(0.98, 2.3, coastal)
+  heading((rand_key(key, u32(k + 400)) - 0.5) * sweep)
+}
+
+// The trainer evaluates exactly these candidate transects. Use raw rock,
+// including the beds of rivers and lava lakes hidden by the flare floor.
+pub fn sample_vista(slot: i32, k: i32) -> f32 effects pure {
+  let i = clamp(slot, 0, 7)
+  vista_pose(i, k)
+  let wet = Bodies.ocean_flag[i]
+  let nx = Flight.normal.x
+  let ny = Flight.normal.y
+  let nz = Flight.normal.z
+  let h = surface_height(i, nx, ny, nz)
+  let datum = select(h, max(0.0, h), wet > 0.5)
+  let x = -Bodies.pos[i].x
+  let y = -Bodies.pos[i].y
+  let z = -Bodies.pos[i].z
+  let inv = unit_length(x, y, z)
+  let sun = (nx * x + ny * y + nz * z) * inv
+  if k > 0 and (sun < 0.035 or (wet > 0.5 and (h < -0.56 or h > 0.18))) {
+    return -1.0
+  }
+  let near = max(elevation_ahead(i, 0.45), elevation_ahead(i, 1.1))
+  let mid = max(elevation_ahead(i, 1.7), max(elevation_ahead(i, 2.5), elevation_ahead(i, 3.6)))
+  let left = terrain_ray(i, 5.6, -3.1)
+  let right = terrain_ray(i, 5.6, 3.1)
+  let crest = max(elevation_ahead(i, 8.0), max(elevation_ahead(i, 11.0), elevation_ahead(i, 17.0)))
+  let tx = Flight.tangent.x
+  let ty = Flight.tangent.y
+  let tz = Flight.tangent.z
+  let side = x * (ty * nz - tz * ny) + y * (tz * nx - tx * nz) + z * (tx * ny - ty * nx)
+  Vista.input[0] = clamp(h, -1.5, 1.5)
+  Vista.input[1] = clamp(near - datum, -1.5, 1.5)
+  Vista.input[2] = clamp(mid - datum, -1.5, 1.5)
+  Vista.input[3] = clamp(terrain_ray(i, 0.71, -0.66) - datum, -1.5, 1.5)
+  Vista.input[4] = clamp(terrain_ray(i, 0.71, 0.66) - datum, -1.5, 1.5)
+  Vista.input[5] = clamp(terrain_ray(i, 2.1, -1.93) - datum, -1.5, 2.5)
+  Vista.input[6] = clamp(terrain_ray(i, 2.1, 1.93) - datum, -1.5, 2.5)
+  Vista.input[7] = clamp(crest - datum, -1.5, 3.0)
+  Vista.input[8] = min(2.5, abs(left - right))
+  Vista.input[9] = abs(side) * inv
+  Vista.input[10] = sun
+  Vista.input[11] = wet
+  return vista_score()
+}
+
+pub fn vista_count(slot: i32) -> i32 {
+  return select(128, 320, Bodies.ocean_flag[clamp(slot, 0, 7)] > 0.5)
+}
+
+// Keep the original order, comparisons and tie break across tick boundaries.
+fn scan_views(slot: i32, end: i32) effects pure {
+  let count = clamp(end, 0, 320)
+  for k in clamp(Vista.tested, 0, 320)..count {
+    let score = sample_vista(slot, k)
+    if score > Vista.best {
+      Vista.chosen = k
+      Vista.best = score
+    }
+  }
+  Vista.tested = count
+}
+
+fn approach(p: i32) effects pure {
+  let predicted = Vista.epoch == Flight.time and Vista.sx == System.sx and Vista.sy == System.sy and Vista.sz == System.sz
+  if Vista.tested == 0 or not predicted {
+    reset_vista()
+  }
+  let i = clamp(p, 0, 26)
+  let x = -Bodies.pos[i].x
+  let y = -Bodies.pos[i].y
+  let z = -Bodies.pos[i].z
+  let d = max(0.001, sqrt(x * x + z * z))
+  if i >= 24 {
+    orient(0.0, 0.26, 1.0, 1.0, 0.0, 0.0)
+    return
+  }
+  if Bodies.climate[i] == 7 {
+    // Start over a sunlit belt and climb to a three-quarter view.
+    orient(x, y, z, -z / d, 0.0, x / d)
+    travel(-1.23)
+    heading(0.41)
+    return
+  }
+  if i >= 8 {
+    let parent = i & 7
+    let px = Bodies.pos[parent].x - Bodies.pos[i].x
+    let py = Bodies.pos[parent].y - Bodies.pos[i].y
+    let pz = Bodies.pos[parent].z - Bodies.pos[i].z
+    // Look towards the parent from the day side of the satellite.
+    orient(px, py, pz, -x, -y, -z)
+    travel(-1.24)
+    return
+  }
+  // These are the original three Meridian bookmarks in the seeded sweep.
+  if System.sx == 0 and System.sy == 0 and System.sz == 0 and i < 3 {
+    Vista.chosen = if i == 0 {
+      1390
+    } else if i == 1 {
+      300
+    } else {
+      93
+    }
+  } else {
+    scan_views(i, vista_count(i))
+  }
+  clear_survey()
+  vista_pose(i, Vista.chosen)
+}
+
+fn skim_height(p: i32) -> f32 {
+  if p >= 24 {
+    let cls = select(System.spectral, System.spectral2, p == 25)
+    let frac = select(0.068, 0.85, cls == 9)
+    return Bodies.radius[clamp(p, 24, 26)] * frac
+  }
+  let kind = Bodies.climate[clamp(p, 0, 26)]
+  if kind == 7 {
+    return 12.0
+  }
+  if p >= 8 {
+    return 0.59
+  }
+  if kind == 1 {
+    return 0.88
+  }
+  if kind == 2 {
+    return 0.48
+  }
+  return 0.245
+}
+
+fn skim_pitch(p: i32) -> f32 {
+  if p >= 24 {
+    let cls = select(System.spectral, System.spectral2, p == 25)
+    return select(-0.24, -0.52, cls == 9)
+  }
+  let kind = Bodies.climate[clamp(p, 0, 26)]
+  if p >= 8 {
+    return 0.06
+  }
+  if kind == 1 {
+    return -0.061
+  }
+  if kind == 2 {
+    return -0.21
+  }
+  if kind == 7 {
+    return -0.083
+  }
+  if kind == 4 {
+    return 0.089
+  }
+  return -0.014
+}
+
+fn elevation_ahead(p: i32, km: f32) -> f32 {
+  let i = clamp(p, 0, 26)
+  let angle = km / max(1.0, Bodies.radius[i])
+  return terrain_along(i, angle, Flight.tangent.x, Flight.tangent.y, Flight.tangent.z)
+}
+
+// Guided flight uses the same proximity envelope as the manual controls.
+fn skim_speed(p: i32) -> f32 {
+  if p >= 24 {
+    return Bodies.radius[clamp(p, 24, 26)] * 0.11
+  }
+  if Bodies.climate[clamp(p, 0, 23)] == 7 {
+    return 1.18
+  }
+  return min(0.14, 0.32 * speed_limit(skim_height(p), 0.0))
+}

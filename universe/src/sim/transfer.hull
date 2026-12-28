@@ -1,0 +1,156 @@
+use "./pilot_nn"
+use "./targets"
+
+fn begin_leg() effects pure {
+  Flight.free_cam = 0
+  Flight.side_speed = 0.0
+  Flight.up_speed = 0.0
+  pilot_clear()
+  Helm.elapsed = 0.0
+  Helm.ground_h = Flight.seabed
+  Helm.start_h = Flight.height
+  Helm.start_pitch = Flight.pitch
+}
+
+fn transfer(dt: f32) effects pure {
+  let i = clamp(Helm.departure, 0, 26)
+  let j = clamp(Flight.target_id, 0, 26)
+  let x = Bodies.pos[i].x - Bodies.pos[j].x
+  let y = Bodies.pos[i].y - Bodies.pos[j].y
+  let z = Bodies.pos[i].z - Bodies.pos[j].z
+  let distance = sqrt(x * x + y * y + z * z)
+  let lift = 0.22 * distance
+  let r = Bodies.radius[j] * (if j >= 24 {
+      2.15
+  } else if Bodies.climate[j] == 7 {
+      4.72
+  } else {
+      2.85
+  })
+  let time = min(1.0, Helm.elapsed / Helm.transfer_s)
+  let w = 1.0 - time
+  // Evaluate the easing curve at the nearer endpoint. Computing the
+  // large weight independently can move a star by metres in a tick.
+  let t = min(time, w)
+  let weight = t * t * t * t * (35.0 - t * (84.0 - t * (70.0 - 20.0 * t)))
+  let u = if time < 0.5 {
+    weight
+  } else {
+    1.0 - weight
+  }
+  let v = if time < 0.5 {
+    1.0 - weight
+  } else {
+    weight
+  }
+  let d = v * v * (1.0 + 2.0 * u)
+  let md = u * u * (3.0 - 2.0 * u)
+  let a = d + 3.0 * v * v * u * lift / max(1.0, Bodies.radius[i] + Helm.start_h)
+  let b = r * md + 3.0 * v * u * u * lift
+  let inv = unit_length(Bodies.pos[j].x, 0.0, Bodies.pos[j].z)
+  let day = if Bodies.climate[j] == 7 {
+    0.78
+  } else {
+    0.34
+  }
+  let bx = if j == 24 {
+    0.0
+  } else {
+    -day * Bodies.pos[j].x * inv
+  }
+  let bz = if j == 24 {
+    0.34
+  } else {
+    -day * Bodies.pos[j].z * inv
+  }
+  let by = sqrt(1.0 - day * day)
+  let mut rx = x * d + a * Helm.origin.x + b * bx
+  let mut ry = y * d + a * Helm.origin.y + b * by
+  let mut rz = z * d + a * Helm.origin.z + b * bz
+  let mut sx = -x * md + a * Helm.origin.x + b * bx
+  let mut sy = -y * md + a * Helm.origin.y + b * by
+  let mut sz = -z * md + a * Helm.origin.z + b * bz
+  // A departure on the night side can put the transfer through its
+  // own planet. Round each flyby outside the terrain, ammonia deck or
+  // thermal shell. Grow clearance continuously from the launch height.
+  let lift_off = smoothstep(0.0, 0.012, u)
+  for k in 0..27 {
+    let radius = Bodies.radius[k]
+    let dx = if k == i {
+      sx
+    } else {
+      rx + (Bodies.pos[j].x - Bodies.pos[k].x)
+    }
+    let dy = if k == i {
+      sy
+    } else {
+      ry + (Bodies.pos[j].y - Bodies.pos[k].y)
+    }
+    let dz = if k == i {
+      sz
+    } else {
+      rz + (Bodies.pos[j].z - Bodies.pos[k].z)
+    }
+    let dist = sqrt(dx * dx + dy * dy + dz * dz)
+    let margin = if Bodies.climate[k] == 7 {
+      12.0
+    } else {
+      5.0
+    }
+    let base = if k == i {
+      mix(min(Helm.start_h, margin), margin, lift_off)
+    } else {
+      margin
+    }
+    let shell = if k >= 24 {
+      1.06 * radius
+    } else {
+      radius + base
+    }
+    let band = radius * 0.12 * lift_off
+    if radius > 0.0 and dist < shell + band {
+      let shoulder = max(0.0, dist - shell + band)
+      let safe = shell + shoulder * shoulder / max(0.00001, 4.0 * band)
+      let offset = safe / max(0.00001, dist) - 1.0
+      rx += dx * offset
+      ry += dy * offset
+      rz += dz * offset
+      sx += dx * offset
+      sy += dy * offset
+      sz += dz * offset
+    }
+  }
+  let here = clamp(Flight.home, 0, 26)
+  let span = Bodies.radius[here] + Flight.height
+  let vx = select(rx, sx, here == i) - Flight.normal.x * span
+  let vy = select(ry, sy, here == i) - Flight.normal.y * span
+  let vz = select(rz, sz, here == i) - Flight.normal.z * span
+  Flight.speed = sqrt(vx * vx + vy * vy + vz * vz) / max(0.0001, dt)
+  // Parking orbits can extend beyond a nearby moon. Choose a frame by
+  // distance weighted by leg progress so each endpoint always owns its
+  // local coordinates, even when another centre happens to be closer.
+  let from = sx * sx + sy * sy + sz * sz
+  let to = rx * rx + ry * ry + rz * rz
+  if u * from < v * to {
+    relocate(i, sx, sy, sz)
+  } else {
+    relocate(j, rx, ry, rz)
+  }
+  let side = rx * Flight.right.x + ry * Flight.right.y + rz * Flight.right.z
+  let up = rx * Flight.up.x + ry * Flight.up.y + rz * Flight.up.z
+  let along = rx * Flight.forward.x + ry * Flight.forward.y + rz * Flight.forward.z
+  let gain = 1.0 - exp(-dt * 5.0 * smoothstep(0.0, 0.8, Helm.elapsed))
+  let yaw = -atan2(side, -along) * gain
+  let pitch = -atan2(up, sqrt(side * side + along * along)) * gain
+  heading(yaw / max(cos(Flight.pitch), 0.12))
+  // A new local normal can put the same sightline at either pole.
+  // Move toward the framing limit instead of clamping on handoff.
+  let aim = clamp(Flight.pitch + pitch, -1.5707, 1.5707)
+  let pitch_limit = orbit_pitch(j)
+  Flight.pitch = mix(aim, clamp(aim, pitch_limit, -pitch_limit), gain)
+  Flight.roll = 0.0
+  if time >= 1.0 {
+    begin_leg()
+    Helm.mode = Motion.Orbit
+  }
+}

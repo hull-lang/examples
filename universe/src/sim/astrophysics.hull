@@ -1,0 +1,221 @@
+use "./cosmos"
+
+// Solar units. Radii used by the renderer are compressed for flight and
+// are not stellar photospheric radii. L/Lsun = (R/Rsun)^2 (T/Tsun)^4.
+pub @shared fn star_luminosity(cls: u32) -> f32 {
+  let radius = if cls == 0 {
+    0.43
+  } else if cls == 1 {
+    0.8
+  } else if cls == 2 {
+    1.0
+  } else if cls == 3 {
+    1.3
+  } else if cls == 4 {
+    1.8
+  } else if cls == 5 {
+    3.7
+  } else if cls == 6 {
+    8.0
+  } else if cls == 7 {
+    12.0
+  } else if cls == 8 {
+    0.012
+  } else {
+    0.000017
+  }
+  let kelvin = if cls == 0 {
+    3500.0
+  } else if cls == 1 {
+    4850.0
+  } else if cls == 2 {
+    5772.0
+  } else if cls == 3 {
+    6900.0
+  } else if cls == 4 {
+    9250.0
+  } else if cls == 5 {
+    16000.0
+  } else if cls == 6 {
+    34000.0
+  } else if cls == 7 {
+    3900.0
+  } else if cls == 8 {
+    12500.0
+  } else {
+    480000.0
+  }
+  let t = kelvin / 5772.0
+  let area = radius * t * t
+  return area * area
+}
+
+// Circumbinary far field. The planets orbit the light of the entire
+// unresolved multiple. Magnitudes used for screen exposure stay separate.
+fn system_light(star: u32, origin: bool) -> f32 {
+  let mut lum = star_luminosity(star_class(star))
+  if binary_system(star, origin) {
+    lum += star_luminosity(select(star_class(hash_u32(star ^ 99173)), u32(5), origin))
+  }
+  return lum
+}
+
+fn raw_planet(east: i32, y: i32, z: i32, slot: u32) -> u32 {
+  return sector_key(east, y, z, wrapping_add(1, wrapping_mul(13331, slot)))
+}
+
+// Some massive cores migrate to the inner cavity before the disc clears.
+// Reserve the full cavity outside 0.28 AU, including the hottest end at
+// 0.014 * sqrt(L). This excludes cool stars and their close satellites.
+fn migrated_giant(raw: u32, slot: u32, lum: f32, origin: bool) -> bool {
+  return slot == 0 and not origin and lum >= 400.0 and rand_key(raw, 131) < 0.06
+}
+
+// Physical semimajor axes in AU. Use geometric orbital spacing with
+// jitter smaller than half an interval. The flight view compresses these
+// orbits into distinct shells, maintaining the order and relative phase.
+fn orbit_au(chart: u32, lum: f32, raw: u32, slot: u32, origin: bool) -> f32 {
+  if migrated_giant(raw, slot, lum, origin) {
+    let drift = rand_key(raw, 132)
+    return sqrt(lum) * (0.014 + 0.22 * drift * drift)
+  }
+  let disc = (0.39 + 0.53 * rand_key(chart, 93)) * pow(lum, 0.46)
+  return disc * select(1.0, 1.43, origin) * pow(1.51, f32(slot) + 0.4 * rand_key(raw ^ chart, 0))
+}
+
+fn insolation(lum: f32, orbit_r: f32) -> f32 {
+  return lum / (orbit_r * orbit_r)
+}
+
+fn bond_albedo(raw: u32) -> f32 {
+  return 0.12 + 0.36 * rand_key(raw, 30)
+}
+
+// Absorbed energy per unit surface area in W/m². A spherical radiator
+// has four times the area of its intercepting disc.
+fn equilibrium(flux: f32, albedo: f32, internal: f32) -> f32 {
+  return sqrt(sqrt((340.25 * flux * (1.0 - albedo) + internal) / 0.000000056703744))
+}
+
+fn world_key(raw: u32, slot: u32, flux: f32, lum: f32, origin: bool) -> u32 {
+  if origin and slot <= 3 {
+    if slot == 3 {
+      return (raw & 0x0fffffff) | 0xf0000000
+    }
+    return select(raw, raw ^ 0x80000000, raw >= 0xe0000000)
+  }
+  let temp = equilibrium(flux, bond_albedo(raw), 0.0)
+  // Ice condensation helps a core retain a massive gaseous envelope.
+  // Rare massive cores can also become hot giants.
+  let ice = 1.0 - smoothstep(115.0, 205.0, temp)
+  if migrated_giant(raw, slot, lum, origin) or (slot >= 2 and rand_key(raw, 98) + 0.39 * ice > 0.94) {
+    let gas = select(raw & 3, u32(0), (raw & 3) == 1)
+    let methane = temp < 130.0 and ((raw & 3) == 1 or rand_key(raw, 28) < 0.74)
+    return (raw & 0x0ffffffc) | 0xf0000000 | select(gas, u32(1), methane)
+  }
+  let shape = raw & 0xdfffffc0
+  let km = radius_km(shape) * 20.0
+  let kg = body_mass(km, shape, temp < 190.0)
+  let pressure = column_pressure(shape, kg, km, temp)
+  let surface = surface_kelvin(temp, pressure)
+  let liquid = solvent_kind(surface, pressure, shape)
+  let basin = volatile_inventory(shape)
+  let kind = if liquid == 4 {
+    u32(2)
+  } else if liquid == 1 or liquid == 2 {
+    select(select(u32(0), u32(4), basin < 0.5), u32(6), basin > 0.79)
+  } else if pressure < 0.003 {
+    u32(5)
+  } else if liquid == 0 and surface < 231.0 {
+    u32(1)
+  } else {
+    u32(3)
+  }
+  return shape | (liquid << 3) | kind
+}
+
+// Pure chart query. No system mutation, decoder or arrival search.
+pub fn planet_key(east: i32, y: i32, z: i32, slot: u32) -> u32 {
+  let origin = east == 5403048 and y == 0 and z == 0
+  let star = star_seed(wrapping_sub(east, 5403048), y, z)
+  let chart = sector_key(z, east, y, 9643)
+  let lum = system_light(star, origin)
+  let raw = raw_planet(east, y, z, slot)
+  return world_key(raw, slot, insolation(lum, orbit_au(chart, lum, raw, slot, origin)), lum, origin)
+}
+
+fn body_mass(radius_km: f32, key: u32, icy: bool) -> f32 {
+  let radius = radius_km * 1000.0
+  let rock = select(4200.0, 1900.0, icy)
+  let density = select(rock, 970.0, key >= 0xf0000000) + 1120.0 * rand_key(formation_key(key), 80)
+  return 4.1887902 * density * radius * radius * radius
+}
+
+// Reference Jeans parameter GMm/(kTR). The molar form avoids subnormal
+// molecular masses in f32. Use N2 for rock and H2 for a giant envelope.
+fn jeans(key: u32, kg: f32, km: f32, temp: f32) -> f32 {
+  let molar = select(0.028014, 0.002016, key >= 0xf0000000)
+  return (6.6743e-11 * kg / (km * 1000.0)) * molar / (8.3144626 * temp)
+}
+
+// Model an upper atmosphere heated above radiative equilibrium. The
+// integrated escaping tail is proportional to (1+lambda)*exp(-lambda).
+fn retained(lambda: f32) -> f32 {
+  let x = lambda * 0.25
+  return exp(-240000.0 * (1.0 + x) * exp(-x))
+}
+
+fn volatile_inventory(key: u32) -> f32 {
+  return rand_key(formation_key(key), 29)
+}
+
+// Weight of the retained column in bar. A power-law spread of initial
+// volatile mass fractions spans tenuous dust to dense wet atmospheres.
+fn column_pressure(key: u32, kg: f32, km: f32, temp: f32) -> f32 {
+  let r = km * 1000.0
+  // Icy satellite building blocks carry a larger initial volatile
+  // reservoir. The same escape law still strips a low-mass satellite.
+  let reservoir = select(0.0000042, 0.000021, (key & 0xf0000003) == 0xe0000003)
+  let fraction = reservoir * pow(volatile_inventory(key), 2.4)
+  let gravity = 6.6743e-11 * kg / (r * r)
+  let inventory = kg / (12.566371 * r * r) * fraction
+  let column = select(inventory, 85000.0, key >= 0xf0000000)
+  return gravity * column * 0.00001 * retained(jeans(key, kg, km, temp))
+}
+
+fn surface_kelvin(temp: f32, pressure: f32) -> f32 {
+  // Grey atmosphere, pressure broadened optical depth.
+  return temp * sqrt(sqrt(1.0 + 0.64 * sqrt(pressure)))
+}
+
+// Integrated Clausius-Clapeyron, anchored at the triple points (bar).
+// Comparing P_sat(T) < P_surface is equivalent to T < T_boil(P).
+pub fn saturation_bar(temp: f32, methane: bool) -> f32 {
+  let triple = select(273.16, 90.67, methane)
+  let p0 = select(0.00611657, 0.1169, methane)
+  let latent = select(5210.0, 1030.0, methane)
+  return p0 * exp(latent * (1.0 / triple - 1.0 / temp))
+}
+
+fn solvent_kind(surface: f32, pressure: f32, key: u32) -> u32 {
+  if pressure > 0.00611657 and surface > 273.16 and surface < 647.1 and pressure > saturation_bar(surface, false) {
+    return select(u32(1), u32(2), volatile_inventory(key) < 0.5 or surface < 282.0)
+  }
+  if pressure > 0.1169 and surface > 90.67 and surface < 190.6 and pressure > saturation_bar(surface, true) {
+    return 3
+  }
+  // Silicate melt is never a solvent. This channel also carries the
+  // exposed fissures of volcanically resurfaced inner worlds.
+  return select(u32(0), u32(4), surface > 465.0)
+}
+
+// Eccentric synchronous tide, zero obliquity. Divide power by 4πR².
+// n² = GM/a³ in SI, independent of the sped-up display ephemeris.
+// k₂/Q is an effective dissipative response, not a sampled heat source.
+fn tidal_flux(parent_kg: f32, separation_km: f32, radius_km: f32, eccentricity: f32, response: f32) -> f32 {
+  let a = 1000.0 * separation_km
+  let n2 = 0.000000000066743 * parent_kg / (a * a * a)
+  let r = radius_km * 1000.0
+  let drive = n2 * r
+  return (10.5 / (12.566371 * 0.000000000066743)) * response * eccentricity * eccentricity * drive * drive * r * sqrt(n2)
+}

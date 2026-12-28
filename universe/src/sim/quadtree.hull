@@ -1,0 +1,241 @@
+use "./flight"
+
+// Stable GPU slots for cube-sphere patches across CDLOD splits.
+hull Patches[1024] {
+  face: [1024]u32
+  morton: [1024]u32
+  u0: [1024]f32
+  v0: [1024]f32
+  size: [1024]f32
+  span: [1024]f32
+  lod: [1024]u32
+  slot: [1024]u32
+  front: [1024]u32
+}
+
+// Six roots plus three pending siblings per level need at most 42
+// entries. Keep the atlas address distinct from the search prefix.
+hull TileCache[1] {
+  stack: [64]u32
+  prefix: [64]u32
+  key: [1024]u32
+  stamp: [1024]u32
+  head: [1024]u32
+  next: [1024]u32
+  frame: u32
+  planet_key: u32
+}
+
+// Match the entire previous frame before reclaiming *any* slot. Each
+// bucket holds slot+1, so zero terminates the chain even for slot zero.
+fn assign_slots(frame: u32, prev: u32) effects pure {
+  for i in 0..Patches.cap {
+    TileCache.head[i] = 0
+    TileCache.next[i] = 0
+  }
+  for i in 0..Patches.cap {
+    if TileCache.stamp[i] == prev and TileCache.key[i] != 0 {
+      let bucket = hash_u32(TileCache.key[i]) & 1023
+      TileCache.next[i] = TileCache.head[bucket]
+      TileCache.head[bucket] = u32(i + 1)
+    }
+  }
+  for i in 0..Patches.len {
+    let k = Patches.slot[i]
+    let bucket = hash_u32(k) & 1023
+    let mut link = TileCache.head[bucket]
+    while link != 0 {
+      let slot = (link - 1) & 1023
+      if TileCache.key[slot] == k {
+        TileCache.stamp[slot] = frame
+        Patches.slot[i] = slot
+        break
+      }
+      link = TileCache.next[slot]
+    }
+    if link == 0 {
+      Patches.slot[i] = k | 2147483648
+    }
+  }
+  let mut free = 0
+  for i in 0..Patches.len {
+    let k = Patches.slot[i]
+    if k >= 2147483648 {
+      while TileCache.stamp[free & 1023] == frame {
+        free += 1
+      }
+      let slot = free & 1023
+      TileCache.key[slot] = k & 2147483647
+      TileCache.stamp[slot] = frame
+      Patches.slot[i] = u32(slot)
+      free += 1
+    }
+  }
+}
+
+fn emit_patch(key: u32, face: u32, prefix: u32, u0: f32, v0: f32, size: f32, span: f32, lod: u32) effects pure {
+  let n = Patches.len
+  if n >= Patches.cap {
+    return
+  }
+  Patches.face[n] = face
+  Patches.morton[n] = prefix
+  Patches.u0[n] = u0
+  Patches.v0[n] = v0
+  Patches.size[n] = size
+  Patches.span[n] = span
+  Patches.lod[n] = lod
+  Patches.slot[n] = wrapping_add(key, 1)
+  Patches.len = n + 1
+}
+
+pub action reset_patch_cache() effects pure {
+  TileCache.frame = 0
+  TileCache.planet_key = 0
+  TileCache.len = TileCache.cap
+  for i in 0..64 {
+    TileCache.stack[i] = 0
+    TileCache.prefix[i] = 0
+  }
+  for i in 0..Patches.cap {
+    TileCache.key[i] = 0
+    TileCache.stamp[i] = 0
+    TileCache.head[i] = 0
+    TileCache.next[i] = 0
+  }
+}
+
+pub action update_patches() effects pure {
+  let p = clamp(Flight.home, 0, 26)
+  let radius = max(1.0, Bodies.radius[p])
+  let pkey = Bodies.key[p]
+  TileCache.len = TileCache.cap
+  if TileCache.planet_key != pkey {
+    TileCache.planet_key = pkey
+    for i in 0..Patches.cap {
+      TileCache.key[i] = 0
+      TileCache.stamp[i] = 0
+    }
+  }
+  let prev_frame = TileCache.frame
+  TileCache.frame = wrapping_add(TileCache.frame, 1)
+  if TileCache.frame == 0 {
+    TileCache.frame = 1
+    for i in 0..Patches.cap {
+      TileCache.stamp[i] = 0
+    }
+  }
+  let frame = TileCache.frame
+
+  let eye_h = Flight.height
+  let eye_r = radius + max(0.0, eye_h)
+  let horizon = atan2(sqrt(max(0.0, eye_r * eye_r - radius * radius)), radius)
+  let relief = 5.0
+  let v_shift = max(0.0, eye_h - relief)
+  let vertical = 0.58 * v_shift * v_shift / (v_shift + 1.8)
+  let split = 2.86
+  // With PATCH_CELLS=48, level 11 resolves a 300 km planet to 4.8 m cells
+  // and locks peaks 2.1x further away; moons stop at level 10 (1.5-3.1 m).
+  let max_lod = select(u32(11), u32(10), radius < 96.0)
+  let max_arc = horizon + atan2(sqrt(relief * (2.0 * radius + relief)), radius)
+
+  Patches.len = 0
+
+  // A giant has a pressure profile and clouds instead of a rock mesh.
+  if Bodies.climate[p] >= 7 {
+    return
+  }
+  // Pop faces and quadrants in ascending Morton order. Every subtree
+  // covers one contiguous interval even when neighbours differ in LOD.
+  let mut queued: i32 = 6
+  for f in 0..6 {
+    TileCache.stack[f] = u32(5 - f) << 28
+    TileCache.prefix[f] = u32(5 - f) << 24
+  }
+
+  while queued > 0 {
+    queued -= 1
+    let key = TileCache.stack[queued & 63]
+    let prefix = TileCache.prefix[queued & 63]
+    let face = key >> 28
+    let lod = (key >> 24) & 15
+    let qx = (key >> 12) & 4095
+    let qy = key & 4095
+    let size = 2.0 / f32(u32(1) << lod)
+    let u0 = f32(qx) * size - 1.0
+    let v0 = f32(qy) * size - 1.0
+
+    let uc = u0 + size * 0.5
+    let vc = v0 + size * 0.5
+    let cx = cube_dir_x(face, uc, vc)
+    let cy = cube_dir_y(face, uc, vc)
+    let cz = cube_dir_z(face, uc, vc)
+
+    let half_arc = size * select(0.65, 0.90, eye_h > 36.0)
+    let align = cx * Flight.normal.x + cy * Flight.normal.y + cz * Flight.normal.z
+    if lod > 0 and align < cos(min(3.14159, max_arc + half_arc)) {
+      continue
+    }
+
+    let dx = (cx - Flight.normal.x) * radius
+    let dy = (cy - Flight.normal.y) * radius
+    let dz = (cz - Flight.normal.z) * radius
+    // cube_dir uses tan(pi/4 * u), not linear cube coordinates.
+    // Use one angular pitch per level so adjacent vertices have the
+    // same morph parameter on both sides of every shared edge.
+    let span = size * radius * 0.78539816
+    let range = sqrt(dx * dx + dy * dy + dz * dz + vertical * vertical)
+
+    // Generous 3D camera-cone frustum cull using true bounding-sphere radius (span + relief)
+    // so NO visible ocean or cliff chunk ever vanishes during 360-degree pitch or banking!
+    let bound_r = span * 0.92 + relief
+    if lod > 2 and range > bound_r * 1.45 {
+      let vx = dx - Flight.normal.x * eye_h
+      let vy = dy - Flight.normal.y * eye_h
+      let vz = dz - Flight.normal.z * eye_h
+      let vlen = max(0.001, sqrt(vx * vx + vy * vy + vz * vz))
+      let fwd = (vx * Flight.forward.x + vy * Flight.forward.y + vz * Flight.forward.z) / vlen
+      // Never cull anything inside a wide 125-degree forward cone plus bounding sphere angle
+      if fwd < -0.45 - min(0.8, bound_r / vlen) {
+        if eye_h >= 12.0 {
+          continue
+        }
+        // A ridge behind the eye can shade the valley ahead. Bound the
+        // 28 x 13 km light box by a cylinder, including a texel of snap.
+        let lx = dx - Flight.tangent.x * 5.0
+        let ly = dy - Flight.tangent.y * 5.0
+        let lz = dz - Flight.tangent.z * 5.0
+        let depth = lx * Flight.sun.x + ly * Flight.sun.y + lz * Flight.sun.z
+        let limit = 15.5 + bound_r
+        if abs(depth) > 38.0 + bound_r or lx * lx + ly * ly + lz * lz - depth * depth > limit * limit {
+          continue
+        }
+      }
+    }
+
+    let want_split = (lod < 1 or range < split * span) and lod < max_lod
+    if want_split and Patches.len + queued + 4 <= Patches.cap {
+      let nl = lod + 1
+      let child = (face << 28) | (nl << 24) | (qx << 13) | (qy << 1)
+      for i in 0..4 {
+        let quadrant = u32(3 - i)
+        TileCache.stack[(queued + i) & 63] = child | ((quadrant & 1) << 12) | (quadrant >> 1)
+        TileCache.prefix[(queued + i) & 63] = prefix | (quadrant << (24 - 2 * nl))
+      }
+      queued += 4
+    } else {
+      // Prioritize the camera cone when the renderer first fills the atlas.
+      // Include one tile of guard band around the diagonal of the lens.
+      let vx = dx - Flight.normal.x * eye_h
+      let vy = dy - Flight.normal.y * eye_h
+      let vz = dz - Flight.normal.z * eye_h
+      let z = vx * Flight.forward.x + vy * Flight.forward.y + vz * Flight.forward.z
+      let f = Flight.focal
+      let cone = f * f / (f * f + 1.0 + Flight.aspect * Flight.aspect)
+      let reach = z + span + 0.32
+      Patches.front[clamp(Patches.len, 0, 1023)] = select(u32(0), u32(1), reach > 0.0 and reach * reach >= cone * (vx * vx + vy * vy + vz * vz))
+      emit_patch(key, face, prefix, u0, v0, size, span, lod)
+    }
+  }
+  assign_slots(frame, prev_frame)
+}

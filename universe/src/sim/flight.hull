@@ -1,0 +1,446 @@
+use "./cruise"
+
+// Piecewise cubic Hermite with shared endpoint slopes (km/s per km).
+// The approach has no velocity or acceleration step at a layer boundary.
+fn speed_band(x: f32, lo: f32, hi: f32, a: f32, b: f32, da: f32, db: f32) -> f32 {
+  let t = clamp((x - lo) / (hi - lo), 0.0, 1.0)
+  let v = 1.0 - t
+  return mix(a, b, fade(t)) + (hi - lo) * t * v * (da * v - db * t)
+}
+
+pub fn speed_limit(h: f32, submerged: f32) -> f32 {
+  let cap = if h < 0.05 {
+    speed_band(h, 0.0, 0.05, 0.11, 0.14, 0.0, 0.58)
+  } else if h < 0.5 {
+    speed_band(h, 0.05, 0.5, 0.14, 0.38, 0.58, 0.36)
+  } else if h < 5.0 {
+    speed_band(h, 0.5, 5.0, 0.38, 1.6, 0.36, 0.32)
+  } else if h < 40.0 {
+    speed_band(h, 5.0, 40.0, 1.6, 18.0, 0.32, 0.56)
+  } else {
+    speed_band(h, 40.0, 2200.0, 18.0, 1400.0, 0.56, 0.0)
+  }
+  return mix(cap, 0.065, submerged)
+}
+
+// Brake for a moon before entering its local terrain. A distant satellite
+// must not take over the controls when the pilot leaves a parking orbit.
+fn nearest_body() -> f32 effects pure {
+  let p = clamp(Flight.home, 0, 26)
+  let r = Bodies.radius[p] + Flight.height
+  let px = Flight.normal.x * r
+  let py = Flight.normal.y * r
+  let pz = Flight.normal.z * r
+  let mut closest = p
+  let local_gap = if p >= 24 {
+    Flight.height - 0.06 * Bodies.radius[p]
+  } else {
+    Flight.height
+  }
+  // A positive cruise lock follows a moving satellite before the
+  // approach. Keep its frame through the entire deceleration.
+  let locked = if Helm.boost * Helm.thrust > 0.0 and Helm.brake == 0.0 {
+    Flight.lock_slot
+  } else {
+    -1
+  }
+  let leaving = ((p >= 8 and p < 24 and local_gap > 6.0 * Bodies.radius[p]) or (p < 8 and local_gap > 8.0 * Bodies.radius[p])) and p != locked
+  let mut gap = if leaving {
+    1.0e30
+  } else {
+    local_gap
+  }
+  let mut satellite = 1.0e30
+  let mut x = px
+  let mut y = py
+  let mut z = pz
+  for j in 0..Bodies.cap {
+    if j != p and Bodies.radius[j] > 0.0 {
+      let rx = (Bodies.pos[p].x - Bodies.pos[j].x) + px
+      let ry = (Bodies.pos[p].y - Bodies.pos[j].y) + py
+      let rz = (Bodies.pos[p].z - Bodies.pos[j].z) + pz
+      let shell = if j >= 24 {
+        1.06
+      } else {
+        1.0
+      }
+      let altitude = sqrt(rx * rx + ry * ry + rz * rz) - shell * Bodies.radius[j]
+      if j < 8 and j != locked and altitude > 6.0 * Bodies.radius[j] {
+        continue
+      }
+      if j >= 8 and j < 24 {
+        satellite = min(satellite, altitude)
+        // Do not let a passing moon hijack reference frame mid-descent inside
+        // a planet's local space unless the pilot approaches closely or locks it.
+        let moon_gate = select(4.3, 2.2, p < 8 and local_gap < 4.3 * Bodies.radius[p])
+        if j != locked and altitude > moon_gate * Bodies.radius[j] {
+          continue
+        }
+      }
+      if altitude < gap {
+        closest = j
+        gap = altitude
+        x = rx
+        y = ry
+        z = rz
+      }
+    }
+  }
+  if closest != p and (leaving or gap < 45.0 or gap < 0.92 * local_gap) {
+    let i = clamp(closest, 0, 26)
+    if x * x + y * y + z * z < 0.000001 {
+      // At the exact centre there is no radial direction. Keep the
+      // incoming unit axis for recovery, even when the offset rounds to 0.
+      x = Flight.normal.x
+      y = Flight.normal.y
+      z = Flight.normal.z
+    }
+    relocate(i, x, y, z)
+    Flight.target_id = i
+    // Recovery from an invalid initial pose inside another body. Ordinary
+    // approaches switch reference frames long before entering the surface.
+    if gap < 0.0 {
+      Flight.height = if i >= 24 {
+        0.06 * Bodies.radius[i]
+      } else if Bodies.climate[i] == 7 {
+        1.2
+      } else {
+        0.45
+      }
+    }
+    camera()
+  }
+  return max(0.0, satellite)
+}
+
+// Unconstrained 360-degree 3D flight (ZERO pitch walls in space!) with gentle
+// roll-only horizon auto-level near planet surfaces (pitch-singularity fade
+// ensures it NEVER fights straight-down ocean dives or straight-up launches)
+// AND full solid collision / gravity handoff for ALL planets AND moons!
+fn manual(dt: f32) effects pure {
+  Flight.free_cam = 1
+  let satellite = nearest_body()
+  let p = clamp(Flight.home, 0, 26)
+  let radius = max(1.0, Bodies.radius[p])
+  let blend = 1.0 - exp(-dt * 16.0)
+  let pan = Helm.pan * blend
+  let tilt = Helm.tilt * blend
+  Helm.pan -= pan
+  Helm.tilt -= tilt
+
+  // 1) Local yaw around camera up (unconstrained 360 degrees)
+  let cy = cos(pan)
+  let sy = sin(pan)
+  let fx1 = Flight.forward.x * cy + Flight.right.x * sy
+  let fy1 = Flight.forward.y * cy + Flight.right.y * sy
+  let fz1 = Flight.forward.z * cy + Flight.right.z * sy
+  ortho_frame(fx1, fy1, fz1, Flight.up.x, Flight.up.y, Flight.up.z)
+
+  // 2) Local pitch around camera right (unconstrained 360 degrees — NO walls!)
+  let cp = cos(tilt)
+  let sp = sin(tilt)
+  let fx2 = Flight.forward.x * cp + Flight.up.x * sp
+  let fy2 = Flight.forward.y * cp + Flight.up.y * sp
+  let fz2 = Flight.forward.z * cp + Flight.up.z * sp
+  let ux2 = Flight.up.x * cp - Flight.forward.x * sp
+  let uy2 = Flight.up.y * cp - Flight.forward.y * sp
+  let uz2 = Flight.up.z * cp - Flight.forward.z * sp
+  ortho_frame(fx2, fy2, fz2, ux2, uy2, uz2)
+
+  // 3) Roll-only horizon auto-level near a planet surface, smoothly fading to 0
+  //    in space AND fading to 0 when pointing straight up/down!
+  let w_alt = smoothstep(24.0, 2.5, max(0.0, Flight.height))
+  let dot_fn = clamp(Flight.forward.x * Flight.normal.x + Flight.forward.y * Flight.normal.y + Flight.forward.z * Flight.normal.z, -1.0, 1.0)
+  let w_horiz = 1.0 - pow(abs(dot_fn), 2.5)
+  let w_level = w_alt * w_horiz
+  if w_level > 0.005 {
+    let upx = Flight.normal.x - Flight.forward.x * dot_fn
+    let upy = Flight.normal.y - Flight.forward.y * dot_fn
+    let upz = Flight.normal.z - Flight.forward.z * dot_fn
+    let inv_up = unit_length(upx, upy, upz)
+    let gx = upx * inv_up
+    let gy = upy * inv_up
+    let gz = upz * inv_up
+    let side = Flight.right.x * gx + Flight.right.y * gy + Flight.right.z * gz
+    let top = Flight.up.x * gx + Flight.up.y * gy + Flight.up.z * gz
+    let roll_err = atan2(side, top)
+    let corr = roll_err * (1.0 - exp(-dt * 3.8 * w_level))
+    let cr = cos(corr)
+    let sr = sin(corr)
+    let nux = Flight.up.x * cr + Flight.right.x * sr
+    let nuy = Flight.up.y * cr + Flight.right.y * sr
+    let nuz = Flight.up.z * cr + Flight.right.z * sr
+    ortho_frame(Flight.forward.x, Flight.forward.y, Flight.forward.z, nux, nuy, nuz)
+  }
+
+  let stopping = Helm.brake > 0.0
+  Helm.throttle = select(clamp(Helm.throttle + dt * Helm.thrust * 0.68, 0.0, 1.0), 0.0, stopping)
+  let sub = Flight.submerged
+  let giant = Bodies.climate[p] == 7
+  let wet = Bodies.ocean_flag[p] > 0.5 and Bodies.lava_flag[p] < 0.5
+  let bed = if Bodies.lava_flag[p] > 0.5 {
+    max(Flight.seabed, 0.0)
+  } else {
+    Flight.seabed
+  }
+  let clearance = Flight.height - bed
+  let h = if giant {
+    max(0.0, Flight.height + 4.0)
+  } else if wet {
+    min(clearance, max(0.0, Flight.height))
+  } else {
+    clearance
+  }
+  let stellar = p >= 24
+  let gap = max(0.0, Flight.height - 0.06 * radius)
+  let mut local_limit = if stellar {
+    // Slow chromospheric skim so massive stars feel colossal up close,
+    // while pulling away scales smoothly back up to interplanetary cruise.
+    min(max(1400.0, 0.85 * radius), mix(0.045, 0.15, clamp(Helm.boost, 0.0, 1.0)) * radius + 0.92 * gap)
+  } else {
+    speed_limit(min(h, satellite), sub)
+  }
+  let boost = select(clamp(Helm.boost * Helm.thrust, 0.0, 1.0), 0.0, stopping)
+  let range = min(Flight.height, satellite)
+  let mut cruise = select(max(0.0, range - 6.0 * radius), min(max(0.0, Flight.height - 6.0 * radius), max(0.0, satellite - 600.0)), stellar)
+  let mut brake_radius = radius
+  let steering = abs(Helm.pan) + abs(Helm.tilt) > 0.0001 or Helm.strafe != 0.0 or Helm.lift != 0.0
+  let cancel = Helm.drive > 0.0 or stopping or steering or Helm.thrust < 0.0
+  if cancel or (Flight.sight == Sight.Parking and Helm.thrust == 0.0 and Helm.boost == 0.0) {
+    release_sight()
+  }
+  let tracking = Flight.lock_slot >= 0 and Flight.lock_slot < 27 and boost > 0.0 and (Flight.lock_slot != p or Flight.height > 4.0 * radius)
+  if Flight.sight == Sight.Pinned or Flight.sight == Sight.Approach {
+    track_body(Flight.lock_slot)
+  } else if not cancel and Flight.sight == Sight.Scan and (stellar or Flight.height > 35.0 or (tracking and range > 6.0)) {
+    acquire_sight()
+    if cruise == 0.0 and (Flight.lock_slot == p or (not stellar and Flight.lock_slot == 27)) {
+      release_sight()
+    }
+  } else if Flight.sight == Sight.Scan {
+    release_sight()
+  }
+  let local_lock = Flight.lock_slot >= 0 and Flight.lock_slot < 27
+  let planet = local_lock and Flight.lock_slot < 24
+  if boost > 0.0 and (Flight.sight == Sight.Pinned or (stellar and planet and Flight.height <= 2.5 * radius)) {
+    Flight.sight = Sight.Approach
+  }
+  if local_lock and Flight.sight != Sight.Scan and Helm.thrust > 0.0 {
+    follow_sight(dt, Helm.thrust)
+  }
+  let arriving = Flight.sight == Sight.Approach and Flight.lock_slot == p
+  let parking = select(select(2.3, 3.72, giant), 1.15, stellar) * radius
+  let remaining = max(0.0, Flight.height - parking)
+  if arriving or Flight.sight == Sight.Parking {
+    // v² = 2 a d. Brake in radii per second. A giant's rings leave only
+    // 0.28 R of the final descent, versus 1.7 R on a rocky planet.
+    // Ease the local term down before the cruise term reaches zero.
+    local_limit = min(local_limit, sqrt(remaining * radius) * select(1.6, 0.46, giant))
+    if arriving and Flight.height <= 4.0 * radius {
+      release_sight()
+      Flight.sight = Sight.Parking
+      Flight.cruise_pulse = 1.0
+    }
+  }
+  if Flight.sight == Sight.Parking {
+    // Hold the brake until both keys are up. Shift alone supplies thrust,
+    // so releasing W first must not start a second dive.
+    Helm.throttle = 0.0
+    follow_sight(dt, boost)
+    Flight.side_speed = 0.0
+    Flight.up_speed = 0.0
+    if remaining <= dt * local_limit {
+      Flight.speed = 0.0
+      Flight.height -= remaining
+      return
+    }
+    Flight.speed = min(local_limit, mix(Flight.speed, local_limit, 1.0 - exp(-dt * 4.6)))
+    Flight.height -= min(remaining, dt * Flight.speed)
+    return
+  } else if boost > 0.0 and Helm.drive <= 0.0 {
+    // An outward ray cannot enter the departure shell. Keep the sector
+    // and chord bounds in cruise_step, even right at 1.32 stellar radii.
+    if stellar and (dot_fn > 0.15 or planet or Flight.sight == Sight.Approach) and Flight.lock_slot != p {
+      cruise = max(cruise, range)
+      if Flight.sight == Sight.Approach {
+        // On a far-side departure the ship travels along the limb.
+        // It has the tangent distance to accelerate, not the radial gap.
+        let toward = Flight.lock_dir.x * Flight.normal.x + Flight.lock_dir.y * Flight.normal.y + Flight.lock_dir.z * Flight.normal.z
+        cruise = mix(cruise, sqrt(range * (range + 2.0 * radius)), smoothstep(0.0, 0.6, -toward))
+      }
+      brake_radius = min(radius, 6.0)
+    }
+    if local_lock {
+      let target = clamp(Flight.lock_slot, 0, 26)
+      let lead = Flight.lock_km - select(3.5, 5.0, target == p) * Bodies.radius[target]
+      // The nearest well can be an intervening moon or the larger of
+      // two suns. Bound the chord by its actual gap, including the
+      // stellar exclusion shell. Ease into the target's parking orbit.
+      let height = max(0.0, range - 6.0)
+      let tangent = sqrt(height * (height + 2.0 * radius))
+      let clearance_km = select(tangent, max(0.0, gap - 6.0), stellar)
+      let approach = min(clearance_km, lead)
+      if approach > cruise {
+        cruise = approach
+        brake_radius = min(radius, 6.0)
+      }
+      if Flight.sight == Sight.Approach {
+        cruise = min(cruise, max(0.0, lead))
+      }
+    }
+  }
+  let limit = local_limit + cruise_speed(cruise, brake_radius, Flight.sight == Sight.Approach)
+  let throttle = select(clamp(0.78 * Helm.throttle + 0.62 * Helm.boost, 0.0, 1.0), 0.0, stopping)
+  let lateral = select(0.55 * Helm.strafe, 0.0, stopping)
+  let vertical_in = select(0.55 * Helm.lift, 0.0, stopping)
+  let norm = 1.0 / max(1.0, sqrt(throttle * throttle + lateral * lateral + vertical_in * vertical_in))
+  let demand = mix(local_limit, limit, boost) * norm
+  let response = 1.0 - exp(-dt * select(mix(4.6, 7.2, sub), 54.0, stopping))
+  let speed = clamp(mix(Flight.speed, demand * throttle, response), 0.0, limit)
+  // Match the forward throttle's acceleration envelope. A short key
+  // press trims the sight by a small angle even at the stellar limit.
+  // Full boost bypasses the throttle ramp on all axes. Release
+  // and braking are independent of the throttle setting.
+  let delta_side = demand * lateral - Flight.side_speed
+  let slew = 0.78 * 0.68 * demand / max(0.00001, abs(delta_side))
+  let rate = select(16.0, mix(min(16.0, slew), 16.0, boost), delta_side * lateral > 0.0)
+  let side_speed = Flight.side_speed + delta_side * (1.0 - exp(-dt * select(rate, 54.0, stopping)))
+  let delta_up = demand * vertical_in - Flight.up_speed
+  let up_rate = select(mix(7.5, 16.0, boost), 54.0, stopping)
+  let up_speed = Flight.up_speed + delta_up * (1.0 - exp(-dt * up_rate))
+  // End the decay at rest. Even a zero-length move_normal renormalizes
+  // the frame, which would make a hovering ship drift at large radii.
+  if throttle == 0.0 and lateral == 0.0 and vertical_in == 0.0 and abs(speed) + abs(side_speed) + abs(up_speed) < 0.00001 {
+    Flight.speed = 0.0
+    Flight.side_speed = 0.0
+    Flight.up_speed = 0.0
+    return
+  }
+  let cap = min(1.0, limit / max(0.00001, sqrt(speed * speed + side_speed * side_speed + up_speed * up_speed)))
+  Flight.side_speed = side_speed * cap
+  Flight.up_speed = up_speed * cap
+  if cruise > 0.0 and Helm.drive <= 0.0 and (abs(speed) + abs(side_speed) + abs(up_speed) > local_limit or boost > 0.0) {
+    cruise_step(dt, speed * cap, side_speed * cap, up_speed * cap, boost)
+    return
+  }
+  let vx = (Flight.forward.x * speed + Flight.right.x * side_speed + Flight.up.x * up_speed) * cap
+  let vy = (Flight.forward.y * speed + Flight.right.y * side_speed + Flight.up.y * up_speed) * cap
+  let vz = (Flight.forward.z * speed + Flight.right.z * side_speed + Flight.up.z * up_speed) * cap
+  let nx = Flight.normal.x
+  let ny = Flight.normal.y
+  let nz = Flight.normal.z
+  let downward = vx * nx + vy * ny + vz * nz
+  let tx = vx - downward * nx
+  let ty = vy - downward * ny
+  let tz = vz - downward * nz
+  let horizontal = sqrt(tx * tx + ty * ty + tz * tz)
+  let r = max(1.0, radius + Flight.height)
+  let mut vertical = downward
+  let mut brake = 1.0
+  if stellar {
+    // Only the inward component brakes. Tangential thrust is still
+    // available for a fast skim along the 1.32 R thermal boundary.
+    vertical = max(downward, -gap * 1.5)
+  } else if giant {
+    // Increasing buoyancy below the reference cloud deck reverses even
+    // sustained downward thrust. The camera remains free to look down.
+    let pressure = 1.0 - smoothstep(-2.0, 3.0 - 1.4 * abs(throttle), Flight.height)
+    let gust = 0.054 * sin(Flight.time * 1.43 + nx * 31.0) + 0.038 * sin(Flight.time * 2.14 + nz * 18.0)
+    let buffet = gust * (1.0 - smoothstep(11.0, 32.0, Flight.height)) * (1.0 - pressure)
+    let rise = 0.105 + 0.085 * (1.0 - abs(throttle)) * (1.0 - smoothstep(0.0, 1.6, Flight.height))
+    vertical = if stopping {
+      max(downward, min(0.0, -1.5 * (Flight.height + 2.0)))
+    } else {
+      mix(downward, max(rise, downward), pressure) + buffet
+    }
+  } else if clearance < 14.0 {
+    // No restoring spring below the soft margin. Only rising ground
+    // can force a climb. The hull floor in camera() remains independent.
+    let margin = mix(0.025, 0.015, sub)
+    let available = max(0.0, clearance - margin)
+    let mut climb = -available * 1.85
+    if horizontal > 0.0001 {
+      let dir = 1.0 / horizontal
+      // Sample the *velocity* direction, including reverse and strafe. The
+      // near probe handles steep faces. Longer probes start a gradual flare.
+      let mut t = 0.01875
+      for i in 0..7 {
+        let ahead = ground_along(p, t * horizontal / r, tx * dir, ty * dir, tz * dir)
+        let rise = ahead - bed
+        let slope = max(0.0, rise / t)
+        let safe = (available / t + limit * 0.65) / max(0.0001, slope)
+        brake = min(brake, safe)
+        climb = max(climb, (rise - available) / t)
+        t *= 2.0
+      }
+      // A steep cap can brake the horizontal leg to centimetres. The
+      // first unbraked probe can then look right past the lip. Resolve
+      // that shorter chord at the time step and pitch just estimated.
+      let speed2 = horizontal * horizontal
+      let slope_speed = sqrt(speed2 + climb * climb)
+      let tick = dt * min(brake, sqrt(speed2 + downward * downward) / max(0.0001, slope_speed))
+      if tick > 0.0 and climb > 0.0 {
+        let next = ground_along(p, tick * horizontal / r, tx * dir, ty * dir, tz * dir)
+        climb = max(climb, (next + margin - Flight.height) / tick)
+      }
+    }
+    // Preserve the pitch required by the steepest face. Capping the
+    // climb alone lets a steep wall overtake the ship on a strafe.
+    vertical = max(downward, climb * brake)
+    // A straight dive has no horizontal component to lift the nose. Ease
+    // radial velocity to zero above rock while allowing sea entry.
+    vertical = max(vertical, -available * 1.85)
+  }
+
+  // Rotate toward a horizontal course only under positive thrust, keeping
+  // the controls free in space. Deep water permits a dive past sea level.
+  let flare = if stellar {
+    // A fast, head-on dive needs extra lead. Leave space for manual
+    // steering when approaching the limb under partial thrust.
+    1.0 - smoothstep(0.0, mix(0.035, 0.068, smoothstep(0.31, 1.0, throttle)) * radius, gap)
+  } else if giant {
+    1.0 - smoothstep(0.2, 2.4, Flight.height)
+  } else if wet and bed < -0.01 {
+    sub * (1.0 - smoothstep(0.018, 0.051, clearance))
+  } else {
+    1.0 - smoothstep(0.039, 0.2, clearance)
+  }
+  // Hold a shallow skim parallel to the local horizon. Leave the pitch
+  // under pilot control during a deliberate dive until the final flare.
+  let skim = (1.0 - smoothstep(0.05, 0.31, clearance)) * (1.0 - smoothstep(0.06, 0.28, abs(dot_fn)))
+  let level = select(max(flare, skim), flare, stellar or giant or (wet and bed < -0.01))
+  let lift = level * max(0.0, -dot_fn) * smoothstep(0.0, 0.15, throttle)
+  if lift > 0.0001 {
+    let pitch_up = dt * select(3.6 - 1.7 * smoothstep(0.06, 0.4, abs(dot_fn)), 3.6, giant or stellar) * lift
+    let bias = 0.26 * smoothstep(0.94, 1.0, -dot_fn)
+    let fx = Flight.forward.x + (nx - Flight.forward.x * dot_fn + Flight.tangent.x * bias) * pitch_up
+    let fy = Flight.forward.y + (ny - Flight.forward.y * dot_fn + Flight.tangent.y * bias) * pitch_up
+    let fz = Flight.forward.z + (nz - Flight.forward.z * dot_fn + Flight.tangent.z * bias) * pitch_up
+    ortho_frame(fx, fy, fz, Flight.up.x, Flight.up.y, Flight.up.z)
+  }
+
+  let requested = max(0.00001, sqrt(vx * vx + vy * vy + vz * vz))
+  let across = horizontal * brake
+  let magnitude = sqrt(across * across + vertical * vertical)
+  let allowed = if giant {
+    limit
+  } else {
+    min(limit, requested)
+  }
+  let scale = min(1.0, allowed / max(0.00001, magnitude))
+  let delta = dt * scale
+  let radial = r + vertical * delta
+  // Rationalized chord sagitta retains sub-metre precision on a giant.
+  let d = across * delta
+  let sag = d * d / max(0.01, sqrt(radial * radial + d * d) + radial)
+  let inv = 1.0 / max(1.0, radial + sag)
+  let dx = (tx * brake * delta - nx * sag) * inv
+  let dy = (ty * brake * delta - ny * sag) * inv
+  let dz = (tz * brake * delta - nz * sag) * inv
+  move_normal(dx, dy, dz, Flight.tangent.x, Flight.tangent.y, Flight.tangent.z)
+  Flight.height += vertical * delta + sag
+  let resolved = min(1.0, scale * magnitude / requested)
+  Flight.speed = speed * cap * resolved
+  Flight.side_speed *= resolved
+  Flight.up_speed *= resolved
+}

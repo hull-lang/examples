@@ -1,0 +1,614 @@
+:root {
+  color-scheme: dark;
+  font-family: system-ui, sans-serif;
+  background: #05090f;
+  color: #f3fcff;
+  --mint: #a1f9ee;
+  --mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  --hairline: 1px solid rgba(255, 255, 255, 0.12);
+  --shadow: 0 0 2px #020814a6, 0 1px 4px #020814a6;
+  --edge: clamp(16px, 2.2vw, 36px);
+  --left: max(var(--edge), env(safe-area-inset-left));
+  --right: max(var(--edge), env(safe-area-inset-right));
+  --top: max(var(--edge), env(safe-area-inset-top));
+  --foot: max(20px, env(safe-area-inset-bottom));
+  --dock: 36px;
+  /* Bottom of the micro-telemetry, and of panels that sit above the dock. */
+  --whisper: calc(var(--foot) + 11px);
+  --clear: calc(var(--foot) + var(--dock) + 12px);
+  font-synthesis: none;
+  -webkit-font-smoothing: antialiased;
+}
+* {
+  box-sizing: border-box;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+html, body {
+  overscroll-behavior: none;
+  touch-action: none;
+}
+body, h1, h2, p { margin: 0; }
+main, canvas, .hud {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  -webkit-user-drag: none;
+}
+canvas { cursor: grab; touch-action: none; outline: none; }
+canvas:active { cursor: grabbing; }
+.hud {
+  pointer-events: none;
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+button {
+  pointer-events: auto;
+  font: inherit;
+  color: inherit;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  background: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+button svg { flex: none; }
+button:focus-visible, input:focus-visible { outline: 1px solid var(--mint); outline-offset: 1px; }
+button:disabled { opacity: 0.45; cursor: default; }
+kbd { font: 10px/1 var(--mono); }
+
+/* Placard and regime */
+header {
+  position: absolute;
+  top: var(--top);
+  left: var(--left);
+  right: var(--right);
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  text-shadow: var(--shadow);
+}
+.world { flex: none; max-width: min(56vw, 380px); }
+h1, h2, .map-sub, .planet-meta {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.world h1 { font-size: 13px; line-height: 20px; font-weight: 450; }
+.world h1 span {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  opacity: 0.68;
+  margin-right: 6px;
+}
+.system { display: flex; min-width: 0; font-size: 11px; line-height: 20px; }
+.regime { flex: none; pointer-events: auto; letter-spacing: 0.06em; opacity: 0.68; }
+
+.reticle, .start, .fallback, .notice {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+}
+.reticle { opacity: 0.32; display: flex; }
+
+/* The centre of each hit area sits on the projected glint. */
+.system-pips { position: absolute; inset: 0; overflow: hidden; }
+.system-pip {
+  position: absolute;
+  top: -14px;
+  left: -14px;
+  width: 28px;
+  height: 28px;
+  font: 10px/14px var(--mono);
+  white-space: nowrap;
+  text-shadow: var(--shadow);
+  opacity: var(--visibility);
+  will-change: transform;
+}
+.system-pip::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border: 1px solid currentColor;
+  box-sizing: border-box;
+  transform: rotate(45deg);
+  box-shadow: 0 0 3px #02081499;
+}
+.system-pip:hover, .system-pip:focus-visible, .system-pip[aria-pressed=true] {
+  opacity: 1;
+  color: var(--mint);
+  z-index: 1;
+}
+.pip-label { position: absolute; }
+.pip-eta { position: absolute; bottom: 100%; pointer-events: none; }
+.system-pip[aria-pressed=true]:not(.edge)::after {
+  content: "";
+  position: absolute;
+  width: 20px;
+  height: 16px;
+  border: 1px solid currentColor;
+  clip-path: polygon(0 0, 28% 0, 28% 100%, 72% 100%, 72% 0, 100% 0, 100% 100%, 0 100%);
+}
+.system-pip.edge { opacity: 0.62; }
+.system-pip.edge::before {
+  width: 8px;
+  height: 8px;
+  border-width: 1px 1px 0 0;
+  transform: rotate(calc(var(--bearing) + 45deg));
+  box-shadow: none;
+}
+
+/* Micro-telemetry */
+.telemetry, .perf {
+  position: absolute;
+  bottom: var(--whisper);
+  font: 11px/14px var(--mono);
+  white-space: nowrap;
+  text-shadow: var(--shadow);
+  pointer-events: auto;
+}
+.telemetry { left: var(--left); opacity: 0.68; }
+.perf { right: var(--right); font-size: 10px; opacity: 0.4; }
+
+/* Dock */
+nav {
+  position: absolute;
+  left: 50%;
+  bottom: var(--foot);
+  transform: translateX(-50%);
+  display: flex;
+  height: var(--dock);
+  padding: 0 5px;
+  border: var(--hairline);
+  border-radius: 18px;
+  background: rgba(6, 12, 20, 0.72);
+  font-size: 12px;
+  white-space: nowrap;
+  opacity: 0.42;
+  pointer-events: auto;
+  transition: opacity 220ms ease;
+}
+nav.awake, nav:hover, nav:has(:focus-visible) { opacity: 1; }
+nav button { padding: 0 9px; border-radius: 14px; margin-block: 3px; }
+nav .icon { width: 30px; padding: 0; }
+nav kbd { opacity: 0.45; }
+nav button[aria-pressed=true], nav button[aria-expanded=true] { color: var(--mint); background: rgba(255, 255, 255, 0.09); }
+
+/* Mobile touch controls — compact, translucent, zero long-press selection */
+.touch-stick {
+  position: absolute;
+  left: var(--left);
+  bottom: var(--foot);
+  width: 86px;
+  height: 86px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(6, 12, 20, 0.24);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+  touch-action: none;
+  opacity: 0.42;
+  transition: opacity 160ms ease, border-color 140ms ease, background 140ms ease;
+}
+.touch-stick[data-active=true] {
+  opacity: 0.94;
+  border-color: rgba(161, 249, 238, 0.5);
+  background: rgba(6, 12, 20, 0.44);
+}
+.touch-knob {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(243, 252, 255, 0.16);
+  pointer-events: none;
+}
+.touch-stick[data-active=true] .touch-knob {
+  border-color: var(--mint);
+  background: rgba(161, 249, 238, 0.3);
+}
+.touch-actions {
+  position: absolute;
+  right: var(--right);
+  bottom: var(--foot);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+.touch-tools, .touch-row {
+  display: flex;
+  gap: 7px;
+}
+.touch-icon, .touch-map, .touch-scan, .touch-cruise {
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(6, 12, 20, 0.48);
+  font-size: 11px;
+  font-weight: 500;
+  touch-action: none;
+  transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
+}
+.touch-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  opacity: 0.78;
+}
+.touch-icon:active {
+  opacity: 1;
+  color: var(--mint);
+  border-color: var(--mint);
+  background: rgba(161, 249, 238, 0.18);
+}
+.touch-map, .touch-scan {
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 18px;
+}
+.touch-scan:active {
+  color: var(--mint);
+  border-color: var(--mint);
+  background: rgba(161, 249, 238, 0.2);
+}
+.touch-cruise {
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 10px;
+  letter-spacing: 0.04em;
+}
+.touch-cruise[aria-pressed=true] {
+  color: var(--mint);
+  border-color: var(--mint);
+  background: rgba(161, 249, 238, 0.22);
+}
+/* Keep micro-telemetry clear of touch pads. */
+.hud:has(.touch-stick) .telemetry {
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: var(--foot);
+}
+.hud:has(.touch-stick) .perf {
+  top: calc(var(--top) + 22px);
+  bottom: auto;
+}
+
+/* Panels */
+aside {
+  pointer-events: auto;
+  border: var(--hairline);
+  border-radius: 14px;
+  background: rgba(6, 12, 20, 0.72);
+  backdrop-filter: blur(20px);
+  padding: 14px;
+}
+h2 { font-size: 14px; line-height: 20px; font-weight: 550; }
+.close { position: absolute; right: 9px; top: 9px; width: 30px; height: 30px; border-radius: 50%; }
+.map-panel, .help {
+  position: absolute;
+  right: var(--right);
+  max-height: calc(100% - var(--top) - 32px - var(--clear));
+}
+.map-panel {
+  top: calc(var(--top) + 32px);
+  width: 310px;
+  max-width: calc(100% - var(--left) - var(--right));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.map-head { flex: none; padding-right: 60px; }
+.map-body { min-height: 0; display: flex; flex-direction: column; gap: 10px; }
+.map-body[hidden] { display: none; }
+.fold { right: 39px; }
+.folded .fold svg { transform: rotate(180deg); }
+/* One line: the system name, expand and close. */
+.map-panel.folded {
+  width: max-content;
+  max-width: min(310px, calc(100% - var(--left) - var(--right)));
+  padding: 0 8px 0 14px;
+  border-radius: 18px;
+}
+.folded h2 { font-size: 12px; line-height: 34px; }
+.folded .map-sub { display: none; }
+.folded .close { top: 2px; right: 3px; }
+.folded .fold { right: 33px; }
+.map-sub { font: 10px/16px var(--mono); opacity: 0.6; }
+.map-planets { min-height: 0; overflow-y: auto; margin: 0 -6px; }
+.planet-pill {
+  width: 100%;
+  height: 32px;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 8px;
+  border-radius: 8px;
+  font-size: 12px;
+}
+.planet-pill:focus-visible { outline-offset: -1px; }
+.planet-name { flex: none; font-weight: 550; }
+.planet-meta { min-width: 0; font: 11px/16px var(--mono); opacity: 0.68; }
+.help { bottom: var(--clear); width: min(300px, calc(100% - var(--left) - var(--right))); overflow-y: auto; }
+.help h2 { margin-bottom: 6px; }
+.help div { display: flex; justify-content: space-between; gap: 12px; padding: 5px 0; font-size: 12px; line-height: 16px; }
+.help kbd { line-height: 16px; opacity: 0.68; white-space: nowrap; }
+
+.notice {
+  top: auto;
+  bottom: var(--clear);
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - var(--left) - var(--right));
+  font-size: 12px;
+  text-align: center;
+}
+.notice:not(:empty) {
+  background: rgba(6, 12, 20, 0.72);
+  border: var(--hairline);
+  border-radius: 16px;
+  padding: 7px 14px;
+}
+
+/* Photo mode */
+.photo-bar {
+  position: absolute;
+  right: var(--right);
+  bottom: var(--foot);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  opacity: 0;
+  transition: opacity 220ms ease;
+}
+.photo-bar.shown, .photo-bar:hover, .photo-bar:has(:focus-visible) { opacity: 0.72; }
+.chart .photo-bar { opacity: 0; }
+.chart .photo-bar:hover, .chart .photo-bar:has(:focus-visible) { opacity: 0.72; }
+.photo-shot {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: var(--hairline);
+  background: rgba(6, 12, 20, 0.56);
+  touch-action: none;
+}
+.photo-shot:hover, .photo-shot:active {
+  color: var(--mint);
+  border-color: rgba(161, 249, 238, 0.5);
+}
+.restore {
+  height: 28px;
+  font-size: 11px;
+  text-shadow: var(--shadow);
+}
+main:has(.photo) canvas { cursor: none; }
+main:has(.photo-bar.shown) canvas { cursor: grab; }
+
+/* Share modal */
+.share-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: max(16px, var(--top)) max(16px, var(--right)) max(16px, var(--foot)) max(16px, var(--left));
+  background: rgba(3, 7, 13, 0.72);
+  backdrop-filter: blur(12px);
+}
+.share-modal {
+  position: relative;
+  width: min(560px, 100%);
+  max-height: 100%;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border: var(--hairline);
+  border-radius: 16px;
+  background: rgba(8, 14, 24, 0.92);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+}
+.share-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding-right: 34px;
+}
+.share-sub {
+  font: 11px/16px var(--mono);
+  opacity: 0.6;
+  margin-top: 2px;
+}
+.share-preview {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 10px;
+  overflow: hidden;
+  border: var(--hairline);
+  background: #04080f;
+}
+.share-preview img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.share-downloads {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.share-dl {
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 6px;
+  border-radius: 10px;
+  border: var(--hairline);
+  background: rgba(255, 255, 255, 0.04);
+  font-size: 12px;
+  font-weight: 550;
+  transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
+}
+.share-dl small {
+  font: 10px/13px var(--mono);
+  opacity: 0.62;
+  font-weight: 400;
+}
+.share-dl:hover, .share-dl:active {
+  color: var(--mint);
+  border-color: rgba(161, 249, 238, 0.45);
+  background: rgba(161, 249, 238, 0.1);
+}
+.share-link-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 6px 6px 12px;
+  border: var(--hairline);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.03);
+}
+.share-url {
+  flex: 1;
+  min-width: 0;
+  font: 11px/16px var(--mono);
+  opacity: 0.72;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.share-copy {
+  flex: none;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 8px;
+  background: rgba(161, 249, 238, 0.14);
+  border: 1px solid rgba(161, 249, 238, 0.32);
+  color: var(--mint);
+  font-size: 12px;
+  font-weight: 550;
+}
+.share-copy:hover, .share-copy:active {
+  background: rgba(161, 249, 238, 0.24);
+}
+@media (max-width: 520px) {
+  .share-downloads { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+.start {
+  inset: 0;
+  left: 0;
+  top: 0;
+  transform: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(ellipse 90% 65% at 50% 62%, rgba(28, 68, 96, 0.34), rgba(5, 9, 15, 0.98) 70%);
+}
+.start-veil {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle at 50% 42%, rgba(161, 249, 238, 0.08), transparent 52%);
+  pointer-events: none;
+}
+.start-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  width: min(260px, 76vw);
+  text-align: center;
+}
+.start-orbit {
+  animation: spin-orbit 2.4s linear infinite;
+}
+.start-title {
+  font-size: 16px;
+  font-weight: 500;
+  letter-spacing: 0.28em;
+  text-transform: uppercase;
+  padding-left: 0.28em;
+}
+.load-track {
+  width: 100%;
+  height: 2px;
+  border-radius: 2px;
+  background: rgba(243, 252, 255, 0.12);
+  overflow: hidden;
+}
+.load-fill {
+  width: 100%;
+  height: 100%;
+  transform-origin: left center;
+  background: linear-gradient(90deg, rgba(161, 249, 238, 0.55), var(--mint));
+  transition: transform 180ms ease-out;
+}
+.start-phase {
+  color: rgba(243, 252, 255, 0.68);
+  font: 11px/16px var(--mono);
+  letter-spacing: 0.04em;
+}
+@keyframes spin-orbit {
+  to { transform: rotate(360deg); }
+}
+.fallback { width: min(400px, 90vw); padding: 24px; line-height: 1.5; }
+.fallback h1 { font-size: 18px; font-weight: 550; }
+.fallback p { margin: 12px 0 20px; }
+.fallback button { height: 36px; padding: 0 16px; border-radius: 18px; background: var(--mint); color: #062529; font-size: 13px; }
+
+@media (hover: hover) {
+  nav button:enabled:hover, .planet-pill:hover, .close:hover { background: rgba(255, 255, 255, 0.09); }
+}
+/* Touch has no hover to brighten the dock. */
+@media (hover: none) {
+  nav { opacity: 0.78; }
+}
+@media (max-width: 1100px) {
+  nav kbd { display: none; }
+}
+@media (max-width: 900px) {
+  :root {
+    --foot: max(14px, env(safe-area-inset-bottom));
+    --whisper: calc(var(--foot) + var(--dock) + 8px);
+    --clear: calc(var(--foot) + var(--dock) + 30px);
+  }
+}
+@media (max-width: 660px) {
+  .world h1 { font-size: 11px; }
+  .world h1 span { font-size: 9px; letter-spacing: 0.1em; margin-right: 3px; }
+  nav { max-width: calc(100% - 16px); font-size: 11px; }
+  nav button { padding: 0 9px; }
+  nav .icon { width: 30px; }
+  .map-panel {
+    top: auto;
+    bottom: var(--clear);
+    left: 50%;
+    right: auto;
+    transform: translateX(-50%);
+  }
+  /* The card grows up from the dock here. */
+  .fold svg { transform: rotate(180deg); }
+  .folded .fold svg { transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  nav, .restore, .touch-stick, .touch-map, .touch-scan, .touch-cruise, .load-fill { transition: none; }
+  .start-orbit { animation: none; }
+}

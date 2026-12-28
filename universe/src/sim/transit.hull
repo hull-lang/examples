@@ -1,0 +1,486 @@
+use "./transfer"
+
+fn sector_step(value: f32) -> i32 {
+  if value > 0.42 {
+    return 1
+  }
+  if value < -0.42 {
+    return -1
+  }
+  return 0
+}
+
+fn drive_duration(ascent: f32) -> f32 {
+  let align = select(0.45, 0.25, ascent > 0.0)
+  return ascent + align + 1.0 + 1.15
+}
+
+fn jump_ascent() -> f32 {
+  if Helm.dest_exact == 0 {
+    return 0.0
+  }
+  let p = clamp(Flight.home, 0, 26)
+  if p >= 24 {
+    return 0.0
+  }
+  return select(0.0, 0.9, Flight.height < 0.85 * Bodies.radius[p])
+}
+
+// Orbit around departure body's limb until target lies strictly in the clear forward hemisphere.
+fn swing_clear(idx: i32, dt: f32, rem: f32, lift_safe: bool) effects pure {
+  let p = clamp(idx, 0, 26)
+  let r = Bodies.radius[p]
+  let span = r + Flight.height
+  let dx = wrapping_sub(Helm.dest_sx, System.sx)
+  let dy = wrapping_sub(Helm.dest_sy, System.sy)
+  let dz = wrapping_sub(Helm.dest_sz, System.sz)
+  let mut tx = 0.0
+  let mut ty = 0.0
+  let mut tz = 0.0
+  if dx == 0 and dy == 0 and dz == 0 {
+    let j = clamp(destination(Helm.dest_slot), 0, 26)
+    tx = Bodies.pos[j].x - Bodies.pos[p].x - span * Flight.normal.x
+    ty = Bodies.pos[j].y - Bodies.pos[p].y - span * Flight.normal.y
+    tz = Bodies.pos[j].z - Bodies.pos[p].z - span * Flight.normal.z
+  } else {
+    let seed = star_seed(Helm.dest_sx, Helm.dest_sy, Helm.dest_sz)
+    tx = f32(dx) + star_offset(seed, 0) - sector_eye(System.star, 0, Bodies.pos[p].x + span * Flight.normal.x)
+    ty = (f32(dy) + star_offset(seed, 1) - sector_eye(System.star, 1, Bodies.pos[p].y + span * Flight.normal.y)) * sector_span(1) / sector_span(0)
+    tz = f32(dz) + star_offset(seed, 2) - sector_eye(System.star, 2, Bodies.pos[p].z + span * Flight.normal.z)
+  }
+  let ti = unit_length(tx, ty, tz)
+  tx *= ti
+  ty *= ti
+  tz *= ti
+  let align = Flight.normal.x * tx + Flight.normal.y * ty + Flight.normal.z * tz
+  if align >= 0.58 {
+    return
+  }
+  let perp = sqrt(max(0.0, 1.0 - align * align))
+  let need = atan2(perp, align) - 0.95
+  if need <= 0.0001 {
+    return
+  }
+  let mut px = tx - align * Flight.normal.x
+  let mut py = ty - align * Flight.normal.y
+  let mut pz = tz - align * Flight.normal.z
+  if px * px + py * py + pz * pz < 0.0001 {
+    px = Flight.tangent.x
+    py = Flight.tangent.y
+    pz = Flight.tangent.z
+  }
+  let inv = unit_length(px, py, pz)
+  let step = min(need, need * min(1.0, dt / max(0.05, rem)) * 1.45)
+  if lift_safe {
+    let safe = r * select(1.85, max(2.2, Bodies.outer[p] + 0.65), Bodies.density[p] > 0.0)
+    if Flight.height < safe {
+      Flight.height += (safe - Flight.height) * min(1.0, dt * 6.0)
+    }
+  }
+  travel_dir(step, px * inv, py * inv, pz * inv)
+}
+
+pub action jump() effects pure {
+  if Helm.drive <= 0.0 {
+    MapState.open = 0
+    Helm.drive = 0.0001
+    Helm.dest_exact = 0
+    let mut dx = sector_step(Flight.forward.x)
+    let mut dy = sector_step(Flight.forward.y)
+    let mut dz = sector_step(Flight.forward.z)
+    if dx == 0 and dy == 0 and dz == 0 {
+      dx = 1
+    }
+    Helm.dx = dx
+    Helm.dy = dy
+    Helm.dz = dz
+    Helm.start_h = Flight.height
+    Helm.start_pitch = Flight.pitch
+    Helm.drive_s = 3.2
+  }
+}
+
+// Constant-time FTL flight to any exact (sx, sy, sz, slot):
+// 1) Fluid nose-up departure arc out of atmosphere (if low), 2) Aim & limb clear,
+// 3) Constant snappy lightspeed cruise, 4) Glint-to-globe braking into 3/4 orbit.
+pub action jump_to(tx: i32, ty: i32, tz: i32, slot: i32) effects pure {
+  MapState.open = 0
+  Helm.tour = 0
+  Helm.dest_exact = 1
+  Helm.dest_sx = tx
+  Helm.dest_sy = ty
+  Helm.dest_sz = tz
+  Helm.dest_slot = slot
+  let dx = wrapping_sub(tx, System.sx)
+  let dy = wrapping_sub(ty, System.sy)
+  let dz = wrapping_sub(tz, System.sz)
+  let ascent = jump_ascent()
+  let dur = drive_duration(ascent)
+  let cur_cross = select(1.85, max(0.8, Helm.drive_s - 1.15), Helm.drive_s > 0.5)
+  if Helm.drive <= 0.0 or Helm.drive >= cur_cross {
+    Helm.drive = 0.0001
+    Helm.drive_s = dur
+    Helm.dx = dx
+    Helm.dy = dy
+    Helm.dz = dz
+    Helm.start_h = Flight.height
+    Helm.start_pitch = Flight.pitch
+    Helm.ground_h = ascent
+    Helm.departure = Flight.home
+  } else if Helm.drive < max(0.8, dur - 1.15) {
+    Helm.drive_s = dur
+    Helm.dx = dx
+    Helm.dy = dy
+    Helm.dz = dz
+  }
+}
+
+// Survey five of at most 320 views per tick in the last 65 charge
+// intervals. Predict the exact compensated epoch at the crossing. A new
+// target or a different time step invalidates the in-flight comparison.
+fn survey_jump(x: i32, y: i32, z: i32, request: i32, t: f32, cross: f32, dt: f32) effects pure {
+  let mut drive = t
+  let mut time = Flight.time
+  let mut error = Flight.clock_error
+  for k in 0..65 {
+    if drive >= cross {
+      break
+    }
+    drive += dt
+    let interval = dt - error
+    let clock = time + interval
+    error = (clock - time) - interval
+    time = clock
+  }
+  if drive < cross {
+    return
+  }
+  let same = Vista.sx == x and Vista.sy == y and Vista.sz == z and Vista.request == request
+  if not same or Vista.epoch != time {
+    reset_vista()
+    Vista.sx = x
+    Vista.sy = y
+    Vista.sz = z
+    Vista.request = request
+    Vista.epoch = time
+  } else if Vista.tested == Vista.candidates {
+    return
+  }
+  // The terrain sampler needs only the destination ephemeris and the
+  // local basis. Restore both before camera(), rendering or a snapshot.
+  let sx = System.sx
+  let sy = System.sy
+  let sz = System.sz
+  seed_system(x, y, z)
+  let slot = clamp(destination(request), 0, 26)
+  if slot < 8 and Bodies.climate[slot] != 7 and (x != 0 or y != 0 or z != 0) {
+    ephemeris(time)
+    let nx = Flight.normal.x
+    let ny = Flight.normal.y
+    let nz = Flight.normal.z
+    let tx = Flight.tangent.x
+    let ty = Flight.tangent.y
+    let tz = Flight.tangent.z
+    let rx = Flight.remainder.x
+    let ry = Flight.remainder.y
+    let rz = Flight.remainder.z
+    Vista.candidates = vista_count(slot)
+    scan_views(slot, min(Vista.candidates, Vista.tested + 5))
+    Flight.normal.x = nx
+    Flight.normal.y = ny
+    Flight.normal.z = nz
+    Flight.tangent.x = tx
+    Flight.tangent.y = ty
+    Flight.tangent.z = tz
+    Flight.remainder.x = rx
+    Flight.remainder.y = ry
+    Flight.remainder.z = rz
+  }
+  seed_system(sx, sy, sz)
+  ephemeris(Flight.time)
+}
+
+// Integral of smoothstep from the start of the passage through t.
+// After the ramp its derivative stays at one.
+fn ramp_area(start: f32, end: f32, t: f32) -> f32 {
+  let u = clamp((t - start) / (end - start), 0.0, 1.0)
+  return (end - start) * u * u * u * (1.0 - 0.5 * u) + max(0.0, t - end)
+}
+
+fn aim_jump_dir(gain: f32) effects pure {
+  let i = clamp(Flight.home, 0, 26)
+  let r = Bodies.radius[i] + Flight.height
+  let dx = wrapping_sub(Helm.dest_sx, System.sx)
+  let dy = wrapping_sub(Helm.dest_sy, System.sy)
+  let dz = wrapping_sub(Helm.dest_sz, System.sz)
+  let mut x = 0.0
+  let mut y = 0.0
+  let mut z = 0.0
+  if dx == 0 and dy == 0 and dz == 0 {
+    let j = clamp(destination(Helm.dest_slot), 0, 26)
+    x = Bodies.pos[j].x - Bodies.pos[i].x - r * Flight.normal.x
+    y = Bodies.pos[j].y - Bodies.pos[i].y - r * Flight.normal.y
+    z = Bodies.pos[j].z - Bodies.pos[i].z - r * Flight.normal.z
+  } else {
+    let seed = star_seed(Helm.dest_sx, Helm.dest_sy, Helm.dest_sz)
+    x = f32(dx) + star_offset(seed, 0) - sector_eye(System.star, 0, Bodies.pos[i].x + r * Flight.normal.x)
+    y = (f32(dy) + star_offset(seed, 1) - sector_eye(System.star, 1, Bodies.pos[i].y + r * Flight.normal.y)) * sector_span(1) / sector_span(0)
+    z = f32(dz) + star_offset(seed, 2) - sector_eye(System.star, 2, Bodies.pos[i].z + r * Flight.normal.z)
+  }
+  Flight.free_cam = 1
+  let inv = unit_length(x, y, z)
+  slew(x * inv, y * inv, z * inv, gain)
+}
+
+fn align_jump(t: f32, align_start: f32, align_end: f32) effects pure {
+  let before = smoothstep(align_start, align_end, Helm.drive)
+  let gain = if t >= align_end {
+    1.0
+  } else {
+    (smoothstep(align_start, align_end, t) - before) / max(0.000001, 1.0 - before)
+  }
+  aim_jump_dir(gain)
+}
+
+fn hyperdrive(dt: f32) effects pure {
+  let total = select(3.2, Helm.drive_s, Helm.drive_s > 0.5)
+  let decel_s = select(1.35, 1.15, Helm.dest_exact == 1)
+  let cross = max(0.8, total - decel_s)
+  let ascent_s = select(0.0, Helm.ground_h, Helm.dest_exact == 1)
+  let align_span = select(0.45, 0.25, ascent_s > 0.0)
+  let align_end = select(0.0, min(cross - 0.35, ascent_s + align_span), Helm.dest_exact == 1)
+  let same_sys = Helm.dest_exact == 1 and Helm.dx == 0 and Helm.dy == 0 and Helm.dz == 0
+  let t = Helm.drive + dt
+
+  // Single continuous departure arc: nose pitches skyward out of canyon & clouds,
+  // clears the limb only above 26 km (never clipping ridges), and locks onto target.
+  if Helm.dest_exact == 1 and Helm.drive < align_end {
+    let p = clamp(Flight.home, 0, 26)
+    Flight.free_cam = 1
+    let step_t = min(t, align_end)
+    if ascent_s > 0.0 {
+      let r = Bodies.radius[p]
+      let u = clamp(step_t / max(0.01, align_end), 0.0, 1.0)
+      let before = Flight.height
+      let h0 = max(0.0, Helm.start_h)
+      let h1 = max(h0 + 1.0, r * select(2.2, max(2.6, Bodies.outer[p] + 0.65), Bodies.density[p] > 0.0))
+      let s = u * u * (1.5 - 0.5 * u)
+      let log_h = mix(log2(h0 + 0.45), log2(h1 + 0.45), s)
+      Flight.height = max(h0, exp(log_h * 0.6931472) - 0.45)
+      Flight.roll *= exp(-dt * 8.0)
+      let above_peaks = smoothstep(26.0, 85.0, Flight.height)
+      if above_peaks < 0.99 {
+        let lift_w = (1.0 - exp(-dt * 5.8)) * (1.0 - above_peaks)
+        let lx = Flight.tangent.x * 0.34 + Flight.normal.x * 0.94
+        let ly = Flight.tangent.y * 0.34 + Flight.normal.y * 0.94
+        let lz = Flight.tangent.z * 0.34 + Flight.normal.z * 0.94
+        let li = unit_length(lx, ly, lz)
+        slew(lx * li, ly * li, lz * li, lift_w)
+      }
+      if above_peaks > 0.001 {
+        swing_clear(p, dt * above_peaks, max(0.05, align_end - step_t), false)
+        align_jump(step_t, 0.58 * align_end, align_end)
+      }
+      Flight.speed = abs(Flight.height - before) / max(0.0001, dt)
+    } else {
+      if p < 24 {
+        swing_clear(p, dt, max(0.05, align_end - step_t), true)
+        Flight.height += Bodies.radius[p] * 0.25 * dt
+      }
+      align_jump(step_t, 0.0, align_end)
+    }
+  }
+
+  // In-system exact warp: continuous supercruise curve straight to target orbit (zero overshoot/teleport).
+  if same_sys and t >= align_end {
+    let j = clamp(destination(Helm.dest_slot), 0, 26)
+    let p = clamp(Flight.home, 0, 26)
+    let rj = Bodies.radius[j]
+    let orbit_r = rj * select(select(3.3, 4.72, Bodies.climate[j] == 7), 2.15, j >= 24)
+    if Helm.drive < align_end {
+      let rp = Bodies.radius[p] + Flight.height
+      Helm.origin.x = Bodies.pos[p].x + Flight.normal.x * rp - Bodies.pos[j].x
+      Helm.origin.y = Bodies.pos[p].y + Flight.normal.y * rp - Bodies.pos[j].y
+      Helm.origin.z = Bodies.pos[p].z + Flight.normal.z * rp - Bodies.pos[j].z
+      Helm.departure = p
+      Flight.target_id = j
+    }
+    let lin_u = clamp((t - align_end) / max(0.01, total - align_end), 0.0, 1.0)
+    let u = 1.0 - (1.0 - lin_u) * (1.0 - lin_u) * (1.0 - 0.35 * lin_u)
+    let s0 = sqrt(Helm.origin.x * Helm.origin.x + Helm.origin.y * Helm.origin.y + Helm.origin.z * Helm.origin.z)
+    let inv0 = unit_length(Helm.origin.x, Helm.origin.y, Helm.origin.z)
+    let mut ax = Helm.origin.x * inv0
+    let mut ay = Helm.origin.y * inv0
+    let mut az = Helm.origin.z * inv0
+    if j < 24 {
+      let si = unit_length(-Bodies.pos[j].x, -Bodies.pos[j].y, -Bodies.pos[j].z)
+      let sx_u = -Bodies.pos[j].x * si
+      let sy_u = -Bodies.pos[j].y * si
+      let sz_u = -Bodies.pos[j].z * si
+      let px = -sz_u
+      let pz = sx_u
+      let sign_s = select(-1.0, 1.0, ax * px + az * pz >= 0.0)
+      ax = 0.30 * sx_u + 0.90 * sign_s * px
+      ay = 0.30 * sy_u + 0.24
+      az = 0.30 * sz_u + 0.90 * sign_s * pz
+      let ai = unit_length(ax, ay, az)
+      ax *= ai
+      ay *= ai
+      az *= ai
+    }
+    let blend = smoothstep(0.15, 0.92, u)
+    let dx = mix(Helm.origin.x * inv0, ax, blend)
+    let dy = mix(Helm.origin.y * inv0, ay, blend)
+    let dz = mix(Helm.origin.z * inv0, az, blend)
+    let di = unit_length(dx, dy, dz)
+    let dist = exp(mix(log2(max(orbit_r, s0)), log2(orbit_r), u) * 0.6931472)
+    let rx = dx * di * dist
+    let ry = dy * di * dist
+    let rz = dz * di * dist
+    let before_x = Bodies.pos[p].x + Flight.normal.x * (Bodies.radius[p] + Flight.height) - Bodies.pos[j].x
+    let before_y = Bodies.pos[p].y + Flight.normal.y * (Bodies.radius[p] + Flight.height) - Bodies.pos[j].y
+    let before_z = Bodies.pos[p].z + Flight.normal.z * (Bodies.radius[p] + Flight.height) - Bodies.pos[j].z
+    Flight.speed = sqrt((rx - before_x) * (rx - before_x) + (ry - before_y) * (ry - before_y) + (rz - before_z) * (rz - before_z)) / max(0.0001, dt)
+    Flight.free_cam = 1
+    let dep = clamp(Helm.departure, 0, 26)
+    let sx = rx + Bodies.pos[j].x - Bodies.pos[dep].x
+    let sy = ry + Bodies.pos[j].y - Bodies.pos[dep].y
+    let sz = rz + Bodies.pos[j].z - Bodies.pos[dep].z
+    if u < 0.35 and dep != j {
+      relocate(dep, sx, sy, sz)
+    } else {
+      relocate(j, rx, ry, rz)
+    }
+    let aim_inv = unit_length(-rx, -ry, -rz)
+    slew(-rx * aim_inv, -ry * aim_inv, -rz * aim_inv, 1.0 - exp(-dt * 10.0))
+    Flight.roll = 0.0
+  } else {
+    // Phase 3 (interstellar / tour): forward FTL flight along unobstructed Flight.forward.
+    if t >= align_end and t < cross {
+      let p = clamp(Flight.home, 0, 26)
+      if Helm.dest_exact == 1 {
+        let r = Bodies.radius[p] + Flight.height
+        let ramp = smoothstep(align_end, min(cross, align_end + 0.45), t)
+        let fwd_speed = (Bodies.radius[p] * 3.5 + Flight.height * 6.0) * (0.15 + 3.6 * ramp * ramp)
+        let step_km = min(fwd_speed * dt, 6.0e7)
+        let nx = Flight.normal.x * r + Flight.forward.x * step_km
+        let ny = Flight.normal.y * r + Flight.forward.y * step_km
+        let nz = Flight.normal.z * r + Flight.forward.z * step_km
+        Flight.free_cam = 1
+        relocate(p, nx, ny, nz)
+        Flight.speed = step_km / max(0.0001, dt)
+      } else {
+        let before = Flight.height
+        let u = smoothstep(0.0, cross, t)
+        Flight.height = Helm.start_h + Bodies.radius[p] * (0.9 * u + 3.2 * u * u * u)
+        Flight.speed = abs(Flight.height - before) / max(0.0001, dt)
+      }
+    }
+
+    // Seamless mid-space sector crossing with orthonormal tangent & 3/4 sunlit arrival.
+    if Helm.drive < cross and t + 66.0 * dt >= cross {
+      let x = select(wrapping_add(System.sx, Helm.dx), Helm.dest_sx, Helm.dest_exact == 1)
+      let y = select(wrapping_add(System.sy, Helm.dy), Helm.dest_sy, Helm.dest_exact == 1)
+      let z = select(wrapping_add(System.sz, Helm.dz), Helm.dest_sz, Helm.dest_exact == 1)
+      let request = select(0, Helm.dest_slot, Helm.dest_exact == 1)
+      if t < cross {
+        survey_jump(x, y, z, request, t, cross, dt)
+      } else {
+        let fx = Flight.forward.x
+        let fy = Flight.forward.y
+        let fz = Flight.forward.z
+        let ux = Flight.up.x
+        let uy = Flight.up.y
+        let uz = Flight.up.z
+        let keep_ascent = Helm.ground_h
+        seed_system(x, y, z)
+        ephemeris(Flight.time)
+        let slot = clamp(destination(request), 0, 26)
+        if request != Vista.request {
+          clear_survey()
+        }
+        Flight.home = slot
+        Flight.target_id = slot
+        approach(slot)
+        let giant = Bodies.climate[slot] == 7
+        let far_r = Bodies.radius[slot] * select(select(170.0, 210.0, giant), 85.0, slot >= 24)
+        if Helm.dest_exact == 1 {
+          let mut ax = -fx
+          let mut ay = -fy
+          let mut az = -fz
+          if slot < 24 {
+            let si = unit_length(-Bodies.pos[slot].x, -Bodies.pos[slot].y, -Bodies.pos[slot].z)
+            let sx_u = -Bodies.pos[slot].x * si
+            let sy_u = -Bodies.pos[slot].y * si
+            let sz_u = -Bodies.pos[slot].z * si
+            let px = -sz_u
+            let pz = sx_u
+            let sign_s = select(-1.0, 1.0, -fx * px - fz * pz >= 0.0)
+            ax = 0.32 * sx_u + 0.90 * sign_s * px
+            ay = 0.32 * sy_u + 0.24
+            az = 0.32 * sz_u + 0.90 * sign_s * pz
+            let ai = unit_length(ax, ay, az)
+            ax *= ai
+            ay *= ai
+            az *= ai
+          }
+          Flight.free_cam = 1
+          ortho_frame(-ax, -ay, -az, ux, uy, uz)
+          orient(ax, ay, az, Flight.up.x, Flight.up.y, Flight.up.z)
+        } else {
+          Flight.free_cam = 0
+          travel(select(0.36, 0.61, giant))
+          heading(select(0.14, 0.65, giant))
+          Flight.pitch = orbit_pitch(slot)
+        }
+        Flight.roll = 0.0
+        Flight.height = far_r
+        Flight.speed = 0.0
+        Helm.mode = Motion.Orbit
+        begin_leg()
+        Helm.ground_h = keep_ascent
+        if Helm.dest_exact == 1 {
+          Flight.free_cam = 1
+        }
+      }
+    }
+
+    // Phase 4: Perceptual log-altitude glint-to-globe deceleration straight into scenic orbit.
+    if t >= cross {
+      let slot = clamp(Flight.home, 0, 26)
+      let before = Flight.height
+      let orbit = select(select(2.3, 3.72, Bodies.climate[slot] == 7), 1.15, slot >= 24)
+      let lin = clamp((t - cross) / max(0.01, total - cross), 0.0, 1.0)
+      let frac = 1.0 - (1.0 - lin) * (1.0 - lin) * (1.0 - 0.35 * lin)
+      let log_h = mix(log2(max(1.0, Helm.start_h)), log2(Bodies.radius[slot] * orbit), frac)
+      Flight.height = exp(log_h * 0.6931472)
+      Flight.speed = abs(Flight.height - before) / max(0.0001, dt)
+      Flight.roll = 0.0
+    }
+  }
+
+  let ignition = select(0.06, align_end, Helm.dest_exact == 1)
+  let peak = select(1.8, min(cross - 0.05, ignition + 0.28), Helm.dest_exact == 1)
+  let decel = select(cross + 0.08 * (total - cross), align_end + 0.36 * (total - align_end), same_sys)
+  let fade_end = select(cross + 0.62 * (total - cross), align_end + 0.68 * (total - align_end), same_sys)
+  Flight.warp = smoothstep(ignition, peak, t) * (1.0 - smoothstep(decel, fade_end, t))
+  let area = ramp_area(ignition, peak, t) - ramp_area(decel, fade_end, t)
+  Flight.warp_phase = u32(floor(167772.0 * t + 1631584.0 * area + 0.5))
+  Flight.passage = t
+  Flight.fold = 0.0
+  Helm.drive = t
+  if t >= total {
+    Helm.drive = 0.0
+    Helm.drive_s = 0.0
+    Helm.ground_h = 0.0
+    Helm.dest_exact = 0
+    let keep_free = Flight.free_cam
+    begin_leg()
+    if Helm.tour == 1 {
+      Helm.mode = Motion.Descent
+    } else {
+      Flight.free_cam = keep_free
+      Helm.mode = Motion.Orbit
+    }
+  }
+}

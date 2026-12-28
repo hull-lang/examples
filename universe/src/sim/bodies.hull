@@ -1,0 +1,260 @@
+use "./stellar"
+use "./terrain"
+use "./planet_nn"
+use "./biosphere"
+
+// Combinatorial multi-axis Planet & Moon DNA:
+// Geology × 4-gas atmosphere chemistry × liquid chemistry × weather × flora × aurora × rings.
+// Slots 24..26 are the primary and its two possible companions.
+hull Bodies[27] {
+  key: [27]u32
+  bio_seed: [27]u32
+  radius: [27]f32
+  physical_radius_km: [27]f32
+  orbit_au: [27]f32
+  separation_km: [27]f32
+  eccentricity: [27]f32
+  k2_q: [27]f32
+  insolation: [27]f32
+  star_flux: [27]Vec3
+  albedo: [27]f32
+  equilibrium_k: [27]f32
+  jeans_lambda: [27]f32
+  retention: [27]f32
+  pressure_bar: [27]f32
+  surface_k: [27]f32
+  air_density: [27]f32
+  ocean_frac: [27]f32
+  evaporation: [27]f32
+  hill_km: [27]f32
+  roche_km: [27]f32
+  habitability: [27]f32
+  life_tier: [27]u32
+  has_sea_life: [27]u32
+  has_land_life: [27]u32
+  has_sky_life: [27]u32
+  has_reef: [27]u32
+  diversity_key: [27]u32
+  flora_latent: [27]Vec4
+  flora_latent_b: [27]Vec4
+  mass_kg: [27]f32
+  gravity: [27]f32
+  tidal_heat: [27]f32
+  pos: [27]Vec3
+  pole: [27]Vec3
+  inner: [27]f32
+  outer: [27]f32
+  density: [27]f32
+  climate: [27]u32
+  liquid: [27]u32
+  weather_kind: [27]u32
+  flora_kind: [27]u32
+  morph_ridge: [27]f32
+  morph_canyon: [27]f32
+  morph_karst: [27]f32
+  morph_mesa: [27]f32
+  morph_crater: [27]f32
+  morph_caldera: [27]f32
+  morph_shelf: [27]f32
+  morph_warp: [27]f32
+  roughness: [27]f32
+  metallic: [27]f32
+  mie: [27]f32
+  clarity: [27]f32
+  wind_hz: [27]f32
+  wind_q: [27]f32
+  surf_depth: [27]f32
+  bio_hz: [27]f32
+  bio_warmth: [27]f32
+  call_interval: [27]f32
+  air: [27]Vec3
+  haze: [27]Vec3
+  rayleigh_tau: [27]Vec3
+  absorber_tau: [27]Vec3
+  aerosol_tau: [27]f32
+  air_scale_km: [27]f32
+  haze_scale_km: [27]f32
+  rock_lo: [27]Vec3
+  rock_hi: [27]Vec3
+  accent: [27]Vec3
+  water_shallow: [27]Vec3
+  water_deep: [27]Vec3
+  biolum: [27]Vec3
+  ring_tint: [27]Vec3
+  ring_ice: [27]Vec3
+  ring_profile: [27]Vec3
+  divisions: [27]Vec3
+  flora_tint: [27]Vec3
+  // Only the first eight slots can host a giant. Both endpoints are
+  // OKLab colours, converted to scene-linear RGB after mixing the clouds.
+  giant_lo: [8]Vec3
+  giant_hi: [8]Vec3
+  band_freq: [8]f32
+  band_contrast: [8]f32
+  eddy: [8]f32
+  storm_count: [8]u32
+  polar_hex: [8]f32
+  thermal_glow: [8]f32
+  cloud_cover: [27]f32
+  ocean_flag: [27]f32
+  lava_flag: [27]f32
+  biolum_strength: [27]f32
+  aurora_strength: [27]f32
+  weather_intensity: [27]f32
+}
+
+fn seed_physics(slot: i32, km: f32, au: f32, flux: f32, albedo: f32, separation: f32, ecc: f32, response: f32, heat: f32) effects pure {
+  let i = clamp(slot, 0, 23)
+  let key = Bodies.key[i]
+  let temp = equilibrium(flux, albedo, heat)
+  let kg = body_mass(km, key, temp < 190.0)
+  Bodies.physical_radius_km[i] = km
+  Bodies.orbit_au[i] = au
+  Bodies.separation_km[i] = separation
+  Bodies.eccentricity[i] = ecc
+  Bodies.k2_q[i] = response
+  Bodies.insolation[i] = flux
+  Bodies.star_flux[i].x = System.spectrum.x * flux
+  Bodies.star_flux[i].y = System.spectrum.y * flux
+  Bodies.star_flux[i].z = System.spectrum.z * flux
+  Bodies.albedo[i] = albedo
+  Bodies.equilibrium_k[i] = temp
+  Bodies.mass_kg[i] = kg
+  Bodies.gravity[i] = 0.000000000066743 * kg / (1000000.0 * km * km)
+  Bodies.tidal_heat[i] = heat
+  let lambda = jeans(key, kg, km, temp)
+  let pressure = column_pressure(key, kg, km, temp)
+  let surface = surface_kelvin(temp, pressure)
+  let ocean = ocean_fraction(key)
+  let gas = gas_density(key, surface, pressure)
+  Bodies.jeans_lambda[i] = lambda
+  Bodies.retention[i] = retained(lambda)
+  Bodies.pressure_bar[i] = pressure
+  Bodies.surface_k[i] = surface
+  Bodies.air_density[i] = gas
+  Bodies.ocean_frac[i] = ocean
+  Bodies.evaporation[i] = evaporation_flux(key, ocean, surface, pressure, flux, albedo, heat)
+  Bodies.climate[i] = biome(key)
+  Bodies.liquid[i] = liquid_kind(key)
+  if Bodies.radius[i] > 0.0 {
+    decode_world(i, body_sample(i, key))
+  }
+}
+
+// The active planet's lookup tables and the analytic slant columns on
+// other visible discs share these optical depths. The absorber has a
+// triangular vertical profile of unit area in scale-height coordinates.
+fn rayleigh_depth(tint: f32, peak: f32, column: f32) -> f32 {
+  let t = tint / peak
+  return (0.009 + 0.122 * t * t * sqrt(t)) * column
+}
+
+fn seed_optics(slot: i32) effects pure {
+  let i = clamp(slot, 0, 23)
+  let titan = Bodies.liquid[i] == 3
+  let giant = Bodies.climate[i] == 7
+  // A giant's reference pressure is measured below the visible deck.
+  let column = sqrt(min(3.4, Bodies.pressure_bar[i])) * select(1.0, 0.24, giant)
+  let hr = min(select(32.0, 72.0, giant) * 0.139, max(1.6, 0.012 * Bodies.radius[i]))
+  Bodies.air_scale_km[i] = hr
+  Bodies.haze_scale_km[i] = hr * select(0.27, 0.57, titan)
+  let peak = max(0.001, max(Bodies.air[i].x, max(Bodies.air[i].y, Bodies.air[i].z)))
+  Bodies.rayleigh_tau[i].x = rayleigh_depth(Bodies.air[i].x, peak, column)
+  Bodies.rayleigh_tau[i].y = rayleigh_depth(Bodies.air[i].y, peak, column)
+  Bodies.rayleigh_tau[i].z = rayleigh_depth(Bodies.air[i].z, peak, column)
+  Bodies.aerosol_tau[i] = (select(0.009, 0.215, titan) + 0.028 * Bodies.lava_flag[i]) * column * Bodies.mie[i]
+  Bodies.absorber_tau[i].x = select(0.008, 0.005, titan) * column / 0.63
+  Bodies.absorber_tau[i].y = select(0.019, 0.036, titan) * column / 0.63
+  Bodies.absorber_tau[i].z = select(0.001, 0.117, titan) * column / 0.63
+}
+
+fn decode_world(slot: i32, index: u32) effects pure {
+  let i = clamp(slot, 0, 23)
+  decode_planet(index, Bodies.insolation[i], Bodies.mass_kg[i], Bodies.tidal_heat[i], System.spectrum.x, System.spectrum.y, System.spectrum.z, select(0.0, 1.0, i >= 8), select(0.0, 1.0, Bodies.climate[i] == 7))
+}
+
+// Physical and living channels start at the same sample. A replacement
+// seed changes only the living channels of the world decoder.
+fn body_sample(slot: i32, seed: u32) -> u32 {
+  let i = clamp(slot, 0, 23)
+  let origin = wrapping_add(System.chart, u32(i)) ^ Bodies.key[i]
+  return origin ^ seed
+}
+
+fn seed_habitat(slot: i32, pinned: bool) effects pure {
+  let i = clamp(slot, 0, 23)
+  let surface = Bodies.surface_k[i]
+  let gravity = Bodies.gravity[i]
+  let ocean = Bodies.ocean_frac[i]
+  let giant = Bodies.climate[i] == 7
+  let habitat = habitat_quality(Bodies.bio_seed[i], Bodies.liquid[i], giant, i >= 8 and not pinned, surface, Bodies.pressure_bar[i], Bodies.retention[i], gravity, Bodies.insolation[i], Bodies.tidal_heat[i])
+  let score = System.habitability * habitat
+  Bodies.habitability[i] = score
+  let sea = ocean > 0.0
+  let land = land_habitat(Bodies.climate[i], surface, gravity, ocean)
+  let sky = Bodies.air_density[i] / gravity > 0.095
+  let mut tier = life_tier(score)
+  if tier == 3 and not (sea or land or sky) {
+    tier = 1
+  }
+  if tier == 2 and not (land or sea) {
+    tier = 1
+  }
+  // Suspended droplets can hold microbes but offer no root bed. Only
+  // count a viable colony above the mixing loss of a convective deck.
+  if giant and score < 0.34 {
+    tier = 0
+  }
+  if pinned {
+    tier = select(u32(0), u32(3), i == 0 or giant)
+  }
+  Bodies.life_tier[i] = tier
+  Bodies.has_sea_life[i] = select(u32(0), u32(1), tier == 3 and sea)
+  Bodies.has_land_life[i] = select(u32(0), u32(1), tier == 3 and land)
+  Bodies.has_sky_life[i] = select(u32(0), u32(1), tier == 3 and sky)
+  Bodies.has_reef[i] = select(u32(0), u32(1), tier >= 2 and sea)
+  Bodies.diversity_key[i] = body_sample(i, Bodies.bio_seed[i])
+}
+
+// Continuous compact support keeps very small components out of the
+// hot height kernel. Squaring makes the derivative zero at the cutoff.
+fn land_weight(index: i32, primary: u32, climate: u32, pinned: bool) -> f32 {
+  if pinned {
+    return select(0.0, 1.0, primary == climate)
+  }
+  let v = max(0.0, PlanetNN.unit[clamp(index, 0, 6)] - 0.08)
+  return v * v
+}
+
+fn seed_material(slot: i32, kind: u32, pinned: bool) effects pure {
+  let i = clamp(slot, 0, 23)
+  let ridge = land_weight(0, 1, kind, pinned)
+  let canyon = land_weight(1, 0, kind, pinned)
+  let karst = land_weight(2, 4, kind, pinned)
+  let mesa = land_weight(3, 3, kind, pinned)
+  let crater = land_weight(4, 5, kind, pinned)
+  let caldera = land_weight(5, 2, kind, pinned)
+  let shelf = land_weight(6, 6, kind, pinned)
+  let inv = 1.0 / max(0.001, ridge + canyon + karst + mesa + crater + caldera + shelf)
+  Bodies.morph_ridge[i] = ridge * inv
+  Bodies.morph_canyon[i] = canyon * inv
+  Bodies.morph_karst[i] = karst * inv
+  Bodies.morph_mesa[i] = mesa * inv
+  Bodies.morph_crater[i] = crater * inv
+  Bodies.morph_caldera[i] = caldera * inv
+  Bodies.morph_shelf[i] = shelf * inv
+  Bodies.morph_warp[i] = select(0.46 + 1.08 * PlanetNN.unit[7], 1.0, pinned)
+  Bodies.mie[i] = select(0.45 + 1.45 * PlanetNN.unit[11], 1.0, pinned)
+  Bodies.roughness[i] = select(0.19 + 0.76 * PlanetNN.unit[15], 0.71, pinned)
+  let metal_env = mix(0.55, 1.35, cosmos_metallicity(System.sx, System.sy, System.sz))
+  Bodies.metallic[i] = select(clamp(0.57 * PlanetNN.unit[16] * metal_env, 0.0, 0.92), 0.0, pinned)
+  Bodies.clarity[i] = select(0.52 + PlanetNN.unit[19], 1.0, pinned)
+  let air = Bodies.pressure_bar[i] > 0.003
+  Bodies.wind_hz[i] = select(0.0, 110.0 + 620.0 * PlanetNN.unit[26], air)
+  Bodies.wind_q[i] = select(0.0, 0.36 + 3.6 * PlanetNN.unit[27], air)
+}
+
+pub fn surface_height(slot: i32, nx: f32, ny: f32, nz: f32) -> f32 {
+  let i = clamp(slot, 0, 26)
+  return planet_height(Bodies.key[i], nx, ny, nz, Bodies.morph_ridge[i], Bodies.morph_canyon[i], Bodies.morph_karst[i], Bodies.morph_mesa[i], Bodies.morph_crater[i], Bodies.morph_caldera[i], Bodies.morph_shelf[i], Bodies.morph_warp[i])
+}
