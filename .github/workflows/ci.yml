@@ -53,3 +53,14 @@ jobs:
           set -euo pipefail
           bun install --frozen-lockfile
           bun run test:all
+
+      - name: Verify Reverse Bridge checks, sim tests, build & smoke
+        working-directory: reverse-bridge
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile
+          bun run check
+          bun run verify:det
+          bun run test:sim
+          bun run build
+          bun run smoke

@@ -1,0 +1,323 @@
+use "./graph.hull"
+
+fn pick(total: i32) -> i32 {
+  return i32(core_rand_f32() * f32(max(1, total)))
+}
+
+fn member_at(rank: i32) -> i32 {
+  let mut k = 0
+  for i in 0..144 {
+    if Beams.kind[i] != Member.Empty {
+      if k == rank {
+        return i
+      }
+      k += 1
+    }
+  }
+  return -1
+}
+
+fn vacancy() -> i32 {
+  for i in clamp(Lab.bays[0], 10, 24)..144 {
+    if Beams.kind[i] == Member.Empty {
+      return i
+    }
+  }
+  return -1
+}
+
+fn random_stock() -> Member {
+  if cables_allowed() and (not (timber_allowed() or steel_allowed()) or core_rand_f32() < 0.3) {
+    return Member.Cable
+  }
+  return strut(core_rand_f32())
+}
+
+fn linked(a: i32, b: i32) -> bool {
+  for i in 0..144 {
+    if Beams.kind[i] == Member.Empty {
+      continue
+    }
+    if (Beams.a[i] == a and Beams.b[i] == b) or (Beams.a[i] == b and Beams.b[i] == a) {
+      return true
+    }
+  }
+  return false
+}
+
+fn shift_node(index: i32, radius: f32) {
+  let n = clamp(index, 0, 64)
+  if footing(n) or Joints.inv_mass[n] <= 0.0 {
+    return
+  }
+  let mut lo = 0.2 - Lab.gap[0] * 0.5
+  let mut hi = -lo
+  // Keep deck panels single-valued in x. Web nodes are free to cross.
+  if n < Lab.bays[0] {
+    for j in 0..clamp(Lab.bays[0], 10, 24) {
+      if Beams.kind[j] == Member.Deck {
+        if Beams.b[j] == n {
+          lo = Joints.x[j] + 0.19
+        }
+        if j == n {
+          hi = Joints.x[clamp(Beams.b[j], 0, 64)] - 0.19
+        }
+      }
+    }
+  }
+  Joints.x[n] = clamp(Joints.x[n] + (core_rand_f32() - 0.5) * radius, lo, hi)
+  Joints.y[n] = clamp(Joints.y[n] + (core_rand_f32() - 0.5) * radius, Lab.river[0] + 1.0, 18.0)
+}
+
+// Collapse degree-two chains without losing their endpoints. At a branch,
+// deleting the joint also removes each incident member.
+fn simplify(index: i32) {
+  let n = clamp(index, 0, 64)
+  if footing(n) {
+    return
+  }
+  let mut first = -1
+  let mut a = 0
+  let mut b = 0
+  let mut degree = 0
+  let mut same = true
+  let mut role = Member.Empty
+  let mut area: f32 = 0.0
+  for i in 0..144 {
+    if Beams.kind[i] != Member.Empty and (Beams.a[i] == n or Beams.b[i] == n) {
+      degree += 1
+      b = select(Beams.a[i], Beams.b[i], Beams.a[i] == n)
+      if first < 0 {
+        first = i
+        a = b
+        role = Beams.kind[i]
+      }
+      if role != Beams.kind[i] {
+        same = false
+      }
+      area = max(area, Beams.gauge[i])
+      Beams.kind[i] = Member.Empty
+    }
+  }
+  if degree == 2 and same and a != b and not linked(a, b) {
+    if role == Member.Deck {
+      edge(min(a, b), min(a, b), max(a, b), role, area)
+    } else {
+      edge(first, a, b, role, area)
+    }
+  }
+}
+
+fn subdivide(slot: i32) {
+  let i = clamp(slot, 0, 143)
+  let a = clamp(Beams.a[i], 0, 64)
+  let b = clamp(Beams.b[i], 0, 64)
+  let deck = Beams.kind[i] == Member.Deck
+  let mut extra = vacancy()
+  for n in 1..65 {
+    let road = n < Lab.bays[0]
+    if footing(n) or Joints.inv_mass[n] > 0.0 or road != deck {
+      continue
+    }
+    if deck {
+      if n <= a or n >= b {
+        continue
+      }
+      extra = n
+    }
+    if extra >= 0 {
+      let t = 0.24 + 0.52 * core_rand_f32()
+      Joints.x[n] = Joints.x[a] + (Joints.x[b] - Joints.x[a]) * t
+      Joints.y[n] = Joints.y[a] + (Joints.y[b] - Joints.y[a]) * t + (core_rand_f32() - 0.5) * select(2.0, 0.52, deck)
+      Joints.inv_mass[n] = 1.0
+      Beams.b[i] = n
+      edge(extra, n, b, Beams.kind[i], Beams.gauge[i])
+    }
+    return
+  }
+}
+
+fn add_strut(start: i32, other: i32) {
+  let a = clamp(start, 0, 64)
+  let b = clamp(other, 0, 64)
+  if a == b or (footing(a) and footing(b)) or linked(a, b) {
+    return
+  }
+  let slot = vacancy()
+  if slot >= 0 {
+    edge(slot, a, b, random_stock(), 0.35 + 1.82 * core_rand_f32())
+  }
+}
+
+fn resize_edge(slot: i32, factor: f32) {
+  let i = clamp(slot, 0, 143)
+  Beams.gauge[i] = stock_area(Beams.kind[i], Beams.gauge[i] * factor)
+}
+
+fn replace_stock(slot: i32) {
+  let i = clamp(slot, 0, 143)
+  let a = Beams.a[i]
+  let b = Beams.b[i]
+  if Beams.kind[i] == Member.Deck {
+    if Lab.rules[0] == Rules.Any {
+      // Keep a tensile path across an opening, with no driveable surface.
+      let slot2 = vacancy()
+      if slot2 >= 0 {
+        edge(slot2, a, b, random_stock(), Beams.gauge[i] * 1.35)
+        Beams.kind[i] = Member.Empty
+      }
+    }
+  } else if Beams.kind[i] == Member.Steel and timber_allowed() {
+    Beams.kind[i] = Member.Timber
+    resize_edge(i, 1.38)
+  } else if cables_allowed() and Beams.kind[i] != Member.Cable {
+    Beams.kind[i] = Member.Cable
+    resize_edge(i, 0.6)
+  } else {
+    Beams.kind[i] = strut(core_rand_f32())
+  }
+}
+
+// The search can also close a gap it opened earlier, trading a tie
+// back for a drivable panel between the same road stations.
+fn patch_road(slot: i32) {
+  let i = clamp(slot, 0, 143)
+  let a = min(Beams.a[i], Beams.b[i])
+  let b = max(Beams.a[i], Beams.b[i])
+  if a < 0 or b > Lab.bays[0] or a == b or Beams.kind[clamp(a, 0, 143)] != Member.Empty {
+    return
+  }
+  for j in 0..clamp(Lab.bays[0], 10, 24) {
+    if Beams.kind[j] == Member.Deck and j < b and Beams.b[j] > a {
+      return
+    }
+  }
+  edge(a, a, b, Member.Deck, max(deck_area(-1.0), Beams.gauge[i]))
+  Beams.kind[i] = Member.Empty
+}
+
+// A wider batch can also relax several sections together. Estimate the
+// required area from the last crossing's peak utilization, then probe a
+// family of target loads and cambers. Every result still has to drive.
+fn redistribute(rival: bool) {
+  let any = Lab.rules[0] == Rules.Any
+  let target = select(0.82, 0.97, any) + core_rand_f32() * select(0.24, 0.15, any)
+  let rate = 0.25 + core_rand_f32() * 0.92
+  let noise = core_rand_f32() * 0.085
+  let span = Lab.gap[0]
+  let lift = (core_rand_f32() - 0.5) * span * 0.039
+  let skew = (core_rand_f32() - 0.5) * span * 0.042
+  let reshape = core_rand_f32() < 0.72
+  if reshape {
+    for j in 1..65 {
+      if Joints.inv_mass[j] > 0.0 and not footing(j) {
+        let s = clamp(2.0 * Joints.x[j] / span, -1.0, 1.0)
+        Joints.y[j] = Joints.y[j] + (1.0 - s * s) * (lift + s * skew)
+      }
+    }
+  }
+  for i in 0..144 {
+    if Beams.kind[i] != Member.Empty {
+      let peak = select(Brain.load[i], Brain.rival_load[i], rival)
+      let cut = rate * (peak / target - 1.0)
+      let delta = cut + noise * (core_rand_f32() - 0.5)
+      resize_edge(i, 1.0 + clamp(delta, -0.52, 0.16))
+    }
+  }
+}
+
+fn vary_graph(id: i32, rival: bool) {
+  let count = clamp(select(Brain.pieces[0], Brain.rival_count[0], rival), 1, 144)
+  let k = clamp(id, 0, 65535)
+  if k < count {
+    // Exhaustive leave-one-out, including the last beam and every road panel.
+    Beams.kind[clamp(member_at(k), 0, 143)] = Member.Empty
+    return
+  }
+  // In Code mode, keep removing redundant pieces while the last round
+  // still cut at least 2%. Thinning them first can make them essential.
+  if k >= 960 and (k & 1) == 0 and (Lab.rules[0] == Rules.Any or Brain.gain[0] < 0.02) {
+    redistribute(rival)
+    return
+  }
+  let first = clamp(member_at(pick(count)), 0, 143)
+  let second = clamp(member_at(pick(count)), 0, 143)
+  let a = select(Beams.a[first], Beams.b[first], core_rand_f32() < 0.5)
+  let b = select(Beams.b[second], Beams.a[second], core_rand_f32() < 0.5)
+  let n = select(a, b, footing(a))
+  let mode = k & 31
+  if mode < 4 and count >= 2 {
+    let mut other = second
+    if first == second {
+      other = clamp(member_at((k + 1) % count), 0, 143)
+      if other == first {
+        other = clamp(member_at(k % count), 0, 143)
+      }
+    }
+    Beams.kind[first] = Member.Empty
+    Beams.kind[other] = Member.Empty
+  } else if mode < 7 {
+    simplify(n)
+  } else if mode == 7 {
+    subdivide(first)
+  } else if mode < 10 {
+    add_strut(a, b)
+  } else if mode < 13 {
+    if mode == 12 and Beams.kind[first] != Member.Deck and Lab.rules[0] == Rules.Any {
+      patch_road(first)
+    } else {
+      replace_stock(first)
+    }
+  } else if mode < 17 {
+    resize_edge(first, 0.83 + 0.34 * core_rand_f32())
+    shift_node(n, 2.4 * core_rand_f32())
+  } else if mode < 21 and Lab.rules[0] == Rules.Code and Brain.gain[0] >= 0.02 {
+    // Thin a single member while whole redundant pieces are still coming
+    // out of a continuous truss. Global thinning can lock every brace in.
+    resize_edge(first, 0.63 + 0.37 * core_rand_f32())
+  } else if mode < 21 {
+    // Simultaneous small cuts can shift load to a different path.
+    let scale = 0.94 + 0.06 * core_rand_f32()
+    for i in 0..144 {
+      if Beams.kind[i] != Member.Empty {
+        resize_edge(i, scale + 0.08 * (core_rand_f32() - 0.5))
+      }
+    }
+  } else if mode < 25 {
+    // Include a deterministic pass over low-utilization members as the
+    // parent survives successive generations. Use peak, not final stress.
+    let offset = i32(Brain.epoch[0] & u32(255)) * 8 + k / 8
+    let slot = clamp(member_at(offset % count), 0, 143)
+    if select(Brain.load[slot], Brain.rival_load[slot], rival) < 0.5 {
+      resize_edge(slot, 0.5 + core_rand_f32() * 0.38)
+    } else {
+      resize_edge(first, 0.94 + core_rand_f32() * 0.06)
+    }
+  } else if mode < 28 {
+    shift_node(n, 0.025 + core_rand_f32() * 0.92)
+  } else {
+    resize_edge(first, 1.0 - 0.4 * core_rand_f32() * core_rand_f32())
+    if mode == 31 {
+      resize_edge(second, 0.78 + core_rand_f32() * 0.4)
+    }
+  }
+  // No vacancy, attempted duplicate edge or pinned joint? Spend the
+  // proposal on a single section change instead of replaying the parent.
+  if mode >= 4 and mode <= 12 or mode >= 25 and mode <= 27 {
+    for j in 0..144 {
+      if rival {
+        if Beams.kind[j] != Brain.rival_material[j] or Beams.b[j] != Brain.rival_to[j] or Beams.gauge[j] != Brain.rival_area[j] {
+          return
+        }
+      } else if Beams.kind[j] != Brain.material[j] or Beams.b[j] != Brain.to[j] or Beams.gauge[j] != Brain.area[j] {
+        return
+      }
+    }
+    let idx = clamp(n, 0, 64)
+    let x = select(Brain.px[idx], Brain.rival_px[idx], rival)
+    let y = select(Brain.py[idx], Brain.rival_py[idx], rival)
+    if Joints.x[idx] == x and Joints.y[idx] == y {
+      resize_edge(first, 0.58 + 0.65 * core_rand_f32())
+    }
+  }
+}

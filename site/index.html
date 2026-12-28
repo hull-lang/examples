@@ -7,7 +7,7 @@
     <title>Hull Examples — Live WebGPU + Wasm Showcases</title>
     <meta
       name="description"
-      content="Three WebGPU and Wasm SIMD128 showcases built with Hull: 3D naval combat in Helm &amp; Hull, 37 orders of magnitude in Cosmos, and seamless flight across 2⁹⁶ star systems in Universe."
+      content="Four WebGPU and Wasm SIMD128 showcases built with Hull: 3D naval combat in Helm &amp; Hull, 37 orders of magnitude in Cosmos, seamless flight across 2⁹⁶ star systems in Universe, and 1,920-bridge parallel WebGPU evolution in Reverse Bridge Builder."
     />
     <link rel="canonical" href="https://hull-lang.github.io/examples/" />
     <meta property="og:type" content="website" />
@@ -16,7 +16,7 @@
     <meta property="og:title" content="Hull Examples — Live WebGPU + Wasm Showcases" />
     <meta
       property="og:description"
-      content="Command a fleet in Helm &amp; Hull, zoom 37 orders of magnitude in Cosmos, and fly from underwater reefs to 2⁹⁶ star systems in Universe. All three run live in WebGPU and Wasm."
+      content="Command a fleet in Helm &amp; Hull, zoom 37 orders of magnitude in Cosmos, fly across 2⁹⁶ star systems in Universe, and stump a 1,920-bridge WebGPU neural engineer in Reverse Bridge Builder."
     />
     <meta property="og:image" content="https://hull-lang.github.io/examples/assets/og-examples.jpg" />
     <meta property="og:image:type" content="image/jpeg" />
@@ -27,7 +27,7 @@
     <meta name="twitter:title" content="Hull Examples — Live WebGPU + Wasm Showcases" />
     <meta
       name="twitter:description"
-      content="Command a fleet in Helm &amp; Hull, zoom 37 orders of magnitude in Cosmos, and fly from underwater reefs to 2⁹⁶ star systems in Universe. All three run live in WebGPU and Wasm."
+      content="Command a fleet in Helm &amp; Hull, zoom 37 orders of magnitude in Cosmos, fly across 2⁹⁶ star systems in Universe, and stump a 1,920-bridge WebGPU neural engineer in Reverse Bridge Builder."
     />
     <meta name="twitter:image" content="https://hull-lang.github.io/examples/assets/og-examples.jpg" />
     <meta name="twitter:image:alt" content="A ship in rough seas in Helm and Hull, Saturn and its rings in Cosmos, and lava rivers beneath a blue-white star in Universe" />
@@ -365,10 +365,52 @@
             </div>
           </div>
         </article>
+
+        <article class="card">
+          <a class="media" href="./reverse-bridge/">
+            <img
+              src="./assets/reverse-bridge-hero.jpg"
+              alt="Multi-span steel and cable-stay bridge over concrete river piers in Reverse Bridge Builder"
+            />
+            <img
+              class="gif"
+              src="./assets/reverse-bridge-demo.gif"
+              alt="Live neural bridge evolution and vehicle crossing in Reverse Bridge Builder"
+              loading="lazy"
+            />
+            <span class="badge">WebGPU · Neural Physics</span>
+          </a>
+          <div class="body">
+            <div class="title-row">
+              <h2>Reverse Bridge Builder</h2>
+              <span class="stack">Hull + @hull-lang/engine</span>
+            </div>
+            <p class="desc">
+              Design a gorge a neural bridge engineer can't cross. A dedicated Web Worker evaluates
+              <strong>1,920 bridges in parallel</strong> on WebGPU at 720 Hz while deterministic
+              Wasm certifies every winner and whittles cost piece by piece. Zero hand-written
+              <code>.wgsl</code> files.
+            </p>
+            <div class="stats">
+              <span class="stat">1,920 GPU trials/batch</span>
+              <span class="stat">~18.6k bridges/s</span>
+              <span class="stat">23.4 KB Wasm · 0 .wgsl</span>
+              <span class="stat">1.2 ms Retina p95</span>
+            </div>
+            <div class="actions">
+              <a class="btn btn-primary" href="./reverse-bridge/">Play Live</a>
+              <a
+                class="btn btn-ghost"
+                href="https://github.com/hull-lang/examples/tree/main/reverse-bridge"
+                >Source</a
+              >
+            </div>
+          </div>
+        </article>
       </section>
 
       <p class="note">
-        Requires a WebGPU-enabled browser. Read how the three apps were built in the
+        Requires a WebGPU-enabled browser. Read how the four apps were built in the
         <a href="https://github.com/hull-lang/examples#readme">examples README</a>.
       </p>
     </main>

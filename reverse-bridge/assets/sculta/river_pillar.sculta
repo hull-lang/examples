@@ -1,0 +1,16 @@
+# Twin bearings above an upstream cutwater. Z = 0 at the waterline, Z = 10 at the shoe.
+def nose(w,d) = [(-w,-0.72*d),(-w*0.55,-d),(w*0.55,-d),(w,-0.72*d),(w,0.6*d),(w*0.37,d+0.34),(-w*0.37,d+0.34),(-w,0.6*d)]
+caisson = loft([(-1.55,nose(1.86,2.73)),(0.33,nose(1.72,2.58)),(0.52,nose(1.55,2.38))]) | mat("pier_granite",color=(0.19,0.24,0.274),roughness=0.92)
+course = loft([(0.51,nose(1.49,2.29)),(0.93,nose(1.45,2.25)),(1.09,nose(1.29,2.07))]) | mat("pier_course",color=(0.483,0.487,0.453),roughness=0.88)
+shaft = loft([(1.03,nose(1.2,1.93)),(2.06,nose(1.048,1.8)),(7.82,nose(0.72,1.55)),(8.18,nose(0.764,1.58))]) | mat("pier_stone",color=(0.675,0.629,0.52),roughness=0.86)
+def rib(w,d) = [(-w,-d),(w,-d),(w,-d+0.34),(-w,-d+0.34)]
+spine = loft([(1.08,rib(0.53,2.012)),(7.955,rib(0.325,1.642))]) | mat("pier_rib",color=(0.834,0.786,0.661),roughness=0.72)
+reveal = loft([(1.68,rib(0.137,1.989)),(7.34,rib(0.101,1.684))]) | mat("pier_recess",color=(0.212,0.265,0.295),roughness=0.75)
+haunch = loft([(7.79,nose(0.743,1.585)),(8.94,nose(1.37,1.926)),(9.12,nose(1.37,1.926))]) | mat("pier_flare",color=(0.723,0.69,0.609),roughness=0.82)
+coping = box(2.84,4.206,0.319,at=(0,0,9.25)) | bevel(all,0.06) | mat("pier_coping",color=(0.889,0.844,0.743),roughness=0.69)
+beam = box(2.55,4.04,0.271,at=(0,0,9.516)) | bevel(vertical,0.05) | mat("pier_bearing",color=(0.086,0.158,0.235),metallic=0.72,roughness=0.35)
+stripes = box(0.215,4.052,0.227) | rot(0,-22,0) | move(-0.958,0,9.516) | array(5,(0.479,0,0)) | mat("pier_hazard",color=(1,0.613,0.054),roughness=0.46)
+seats = box(1.35,0.832,0.127,at=(0,-1.58,9.705)) | array(2,(0,3.16,0)) | mat("pier_seat",color=(0.338,0.419,0.462),metallic=0.65,roughness=0.36)
+bushings = cyl(0.146,0.76,segs=12,axis=y,at=(0,-1.58,9.852)) | array(2,(0,3.16,0)) | mat("pier_pivot",color=(0.897,0.306,0.036),metallic=0.55,roughness=0.36)
+bolts = cyl(0.083,0.112,segs=6,at=(-0.51,-1.81,9.811)) | array(2,(1.02,0,0)) | array(2,(0,0.46,0)) | array(2,(0,3.16,0)) | mat("pier_stud",color=(0.837,0.875,0.867),metallic=0.74,roughness=0.28)
+gauge = box(0.32,0.183,0.083,at=(0,-1.987,1.547)) | array(5,(0,0.021,0.4)) | mat("pier_gauge",color=(1,0.6,0.081),roughness=0.61)

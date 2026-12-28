@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.hull/
+.hull-cache/
+.hull-types/
+.vqa/
+.env
+.env.*
+.npmrc
+*.pem
+*.key
+*.tsbuildinfo

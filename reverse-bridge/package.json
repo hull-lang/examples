@@ -1,0 +1,63 @@
+{
+  "name": "@hull-lang/example-reverse-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "homepage": "https://hull-lang.github.io/examples/reverse-bridge/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/hull-lang/examples.git",
+    "directory": "reverse-bridge"
+  },
+  "type": "module",
+  "scripts": {
+    "dev": "node ../scripts/run-hull.mjs bunx vite",
+    "assets": "bun scripts/build-assets.ts",
+    "studio": "node ../scripts/run-hull.mjs node scripts/headless.mjs scripts/studio.ts",
+    "capture": "node ../scripts/run-hull.mjs node scripts/headless.mjs scripts/capture.ts",
+    "vqa": "bun run vqa:motion && bun run vqa:story && bun run vqa:terrains && bun run vqa:materials && bun run vqa:viaduct && bun run vqa:toolkit && bun run vqa:graph && bun run vqa:jump && bun run vqa:vehicles",
+    "vqa:vehicles": "node ../scripts/run-hull.mjs hull vqa --json --keyframes --contact-sheet=.vqa/vehicles.png --sheet-max-width=1120 .vqa/load-scout.png .vqa/load-hauler.png .vqa/load-dumper.png .vqa/load-titan.png",
+    "vqa:graph": "node ../scripts/run-hull.mjs hull vqa --json --keyframes --contact-sheet=.vqa/any-percent.png --sheet-max-width=1600 .vqa/whittle1.png .vqa/whittle-cut.png .vqa/whittle2.png .vqa/whittle5.png .vqa/any-seed.png .vqa/any-jump.png .vqa/any-catch.png .vqa/any-span.png .vqa/any-break.png .vqa/any-air.png .vqa/any-landing.png .vqa/any-solved.png",
+    "vqa:jump": "node ../scripts/run-hull.mjs hull vqa --json --contact-sheet=.vqa/jump.png --heatmap=.vqa/jump-diff.png --sheet-max-width=1200 --expect-motion --min-ssim=0.85 --max-frozen-ssim=0.999 --max-aliasing=2.0 --max-seam-step=6.0 --max-tiling=0.85 .vqa/any0.png .vqa/any1.png .vqa/any2.png",
+    "vqa:toolkit": "node ../scripts/run-hull.mjs hull vqa --json --keyframes --contact-sheet=.vqa/toolkit.png --sheet-max-width=1520 .vqa/viaduct-drive.png .vqa/moving-pier.png .vqa/on-cap.png .vqa/new-supports.png .vqa/wood-drive.png .vqa/wood-break.png .vqa/wood-fall.png .vqa/washout.png .vqa/suspended.png .vqa/mega-drive.png",
+    "vqa:motion": "node ../scripts/run-hull.mjs hull vqa --json --contact-sheet=.vqa/motion.png --heatmap=.vqa/motion-diff.png --sheet-max-width=1200 --expect-motion --min-ssim=0.85 --max-frozen-ssim=0.999 --max-aliasing=2.0 --max-seam-step=6.0 --max-tiling=0.85 --min-region-variance=465,305,160,110:4.0 --min-region-variance=568,612,302,165:4.0 --min-region-variance=988,367,201,215:4.0 .vqa/frame0.png .vqa/frame1.png .vqa/frame2.png",
+    "vqa:story": "node ../scripts/run-hull.mjs hull vqa --json --keyframes --contact-sheet=.vqa/story.png --sheet-max-width=1600 .vqa/start.png .vqa/gorge.png .vqa/frame2.png .vqa/collapse.png .vqa/splash.png .vqa/yield.png .vqa/tumble.png .vqa/span.png .vqa/solved.png",
+    "vqa:terrains": "node ../scripts/run-hull.mjs hull vqa --json --keyframes --contact-sheet=.vqa/terrains.png --sheet-max-width=1440 .vqa/terrain0.png .vqa/terrain1.png .vqa/terrain2.png .vqa/terrain3.png .vqa/terrain4.png .vqa/terrain5.png",
+    "vqa:materials": "node ../scripts/run-hull.mjs hull vqa --json --keyframes --contact-sheet=.vqa/materials.png --sheet-max-width=1440 .vqa/timber.png .vqa/steel.png .vqa/cables.png .vqa/budget.png .vqa/pillars.png .vqa/extreme.png",
+    "vqa:viaduct": "node ../scripts/run-hull.mjs hull vqa --json --contact-sheet=.vqa/viaduct.png --heatmap=.vqa/viaduct-diff.png --sheet-max-width=1200 --expect-motion --min-ssim=0.85 --max-frozen-ssim=0.999 --max-aliasing=2.0 --max-seam-step=6.0 --max-tiling=0.85 .vqa/viaduct0.png .vqa/viaduct1.png .vqa/viaduct2.png",
+    "perf:chrome": "node ../scripts/run-hull.mjs bun scripts/perf.ts",
+    "tune:cpu": "node ../scripts/run-hull.mjs hull run src/sim/step.hull --call=\"reset_game(42,0.016666668)\" --call=\"set_materials(1)\" --call=\"set_rules(1)\" --call=\"begin_search()\" --call=\"propose_graph(1)\" --call=\"evaluate_graph(600)\" --tune --json",
+    "test:gpu": "node ../scripts/run-hull.mjs node scripts/headless.mjs scripts/test-gpu.ts",
+    "test:host": "node ../scripts/run-hull.mjs node scripts/test-host.mjs && node ../scripts/run-hull.mjs node scripts/test-worker.mjs",
+    "test:sweep": "node ../scripts/run-hull.mjs hull build src/sim/step.hull --target=wasm --format=esm --out=.hull/sim && bun scripts/test-sweep.ts",
+    "test:sim": "node ../scripts/run-hull.mjs hull build src/sim/step.hull --target=wasm --format=esm --out=.hull/sim && bun scripts/test-sim.ts",
+    "build": "bun run typecheck && node ../scripts/run-hull.mjs bunx vite build",
+    "smoke": "node ../scripts/run-hull.mjs bunx hull-vite smoke . --entry=/src/host/main.ts --entry=/src/sim/step.hull?wasm --entry=/src/sim/swarm.hull?compute --entry=/src/render/scene.hull?render",
+    "fmt": "node ../scripts/run-hull.mjs hull fmt --check src/content/*.hull src/sim/*.hull src/render/*.hull",
+    "check": "bun scripts/check-source.ts && bun run fmt && node ../scripts/run-hull.mjs hull check --budget src/sim/step.hull && node ../scripts/run-hull.mjs hull check src/render/scene.hull && node ../scripts/run-hull.mjs hull build src/render/scene.hull --target=wasm --format=esm --out=.hull/scene && node ../scripts/run-hull.mjs hull check --wgsl --json .hull/scene/render.wgsl && node ../scripts/run-hull.mjs hull check src/sim/swarm.hull && node ../scripts/run-hull.mjs hull build src/sim/swarm.hull --target=wasm --format=esm --out=.hull/swarm && node ../scripts/run-hull.mjs hull check --wgsl --json .hull/swarm/compute.wgsl",
+    "verify:det": "node ../scripts/run-hull.mjs hull run src/sim/step.hull --rollback-check=\"reset_game(42,0.016666668):step_game_scripted():60:16\" --reset-leak-check=\"reset_game(42,0.016666668):step_game_scripted()\" --json",
+    "types": "node ../scripts/run-hull.mjs bunx hull-vite types",
+    "typecheck": "bun run types && bunx tsc --noEmit"
+  },
+  "dependencies": {
+    "@fontsource-variable/space-grotesk": "^5.3.1",
+    "@fontsource/ibm-plex-mono": "^5.3.2",
+    "@hull-lang/engine": "^0.5.0",
+    "@hull-lang/sdk": "^0.14.0"
+  },
+  "devDependencies": {
+    "@hull-lang/vite": "^0.14.0",
+    "@types/bun": "^1.5.0",
+    "@webgpu/types": "^0.1.60",
+    "happy-dom": "^21.0.4",
+    "typescript": "^5.8.0",
+    "vite": "^8.4.5",
+    "wabt": "^1.0.39"
+  },
+  "optionalDependencies": {
+    "webgpu": "^0.6.2"
+  },
+  "trustedDependencies": [
+    "webgpu"
+  ]
+}

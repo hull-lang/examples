@@ -1,0 +1,249 @@
+use "./structure.hull"
+use "./mechanics.hull"
+
+// A deck edge occupies its left node's slot. The right endpoint may be
+// several stations away. All other edges are arbitrary pairs. Slot numbers
+// survive deletions so the parent can be edited without renumbering peers.
+fn clear_rival() {
+  Brain.gain[0] = 1.0
+  Brain.previous[0] = 0.0
+  Brain.rival_price[0] = 0.0
+  Brain.rival_count[0] = 0
+  for i in 0..476 {
+    Brain.rival_elite[i] = 0.0
+  }
+  for n in 0..65 {
+    Brain.rival_px[n] = 0.0
+    Brain.rival_py[n] = 0.0
+    Brain.rival_inverse[n] = 0.0
+  }
+  for i in 0..144 {
+    Brain.rival_from[i] = 0
+    Brain.rival_to[i] = 0
+    Brain.rival_material[i] = Member.Empty
+    Brain.rival_area[i] = 0.0
+    Brain.rival_load[i] = 0.0
+  }
+}
+
+fn empty_parent() {
+  clear_rival()
+  Brain.stalled[0] = 0
+  Brain.frontier[0] = 0.0
+  Brain.nominee[0] = -1
+  Brain.updates[0] = u32(0)
+  for i in 0..7680 {
+    Brain.scores[i] = 0.0
+  }
+  Brain.root[0] = u32(0)
+  Brain.epoch[0] = u32(0)
+  Brain.distance[0] = 0.0
+  Brain.price[0] = 0.0
+  Brain.pieces[0] = 0
+  Brain.verdict[0] = Drive.Rolling
+  Brain.tower[0] = 0.0
+  Brain.pylon[0] = 0.0
+  Brain.frame[0] = Frame.Bare
+  for n in 0..65 {
+    Brain.px[n] = 0.0
+    Brain.py[n] = 0.0
+    Brain.inverse[n] = 0.0
+  }
+  for j in 0..144 {
+    Brain.from[j] = 0
+    Brain.to[j] = 0
+    Brain.material[j] = Member.Empty
+    Brain.area[j] = 0.0
+    Brain.load[j] = 0.0
+  }
+}
+
+// Snapshot only rest geometry and the original stock, even if the truck
+// got across by sacrificing members. Broken pieces stay on the bill.
+fn save_graph() {
+  archive(0)
+  Brain.updates[0] = wrapping_add(Brain.updates[0], u32(1))
+  Brain.distance[0] = Trial.progress[0]
+  Brain.price[0] = Trial.cost[0]
+  Brain.pieces[0] = wrapping_add(Trial.members[0], Trial.broken[0])
+  Brain.verdict[0] = Trial.drive[0]
+  Brain.tower[0] = Trial.tower[0]
+  Brain.pylon[0] = Trial.pylon[0]
+  Brain.frame[0] = Trial.frame[0]
+  for n in 0..65 {
+    Brain.px[n] = Joints.rest_x[n]
+    Brain.py[n] = Joints.rest_y[n]
+    Brain.inverse[n] = Joints.inv_mass[n]
+  }
+  for j in 0..144 {
+    Brain.from[j] = Beams.a[j]
+    Brain.to[j] = Beams.b[j]
+    Brain.material[j] = Beams.stock[j]
+    Brain.area[j] = Beams.gauge[j]
+    Brain.load[j] = Beams.peak[j]
+  }
+}
+
+fn restore_graph(rival: bool) {
+  clear_lane(0)
+  if rival {
+    for i in 0..476 {
+      Brain.genes[i] = Brain.rival_elite[i]
+    }
+    Trial.frame[0] = Frame.Bare
+    for n in 0..65 {
+      Joints.x[n] = Brain.rival_px[n]
+      Joints.y[n] = Brain.rival_py[n]
+      Joints.inv_mass[n] = Brain.rival_inverse[n]
+    }
+    for j in 0..144 {
+      Beams.a[j] = Brain.rival_from[j]
+      Beams.b[j] = Brain.rival_to[j]
+      Beams.kind[j] = Brain.rival_material[j]
+      Beams.gauge[j] = Brain.rival_area[j]
+    }
+    return
+  }
+  for i in 0..476 {
+    Brain.genes[i] = Brain.elite[i]
+  }
+  Trial.tower[0] = Brain.tower[0]
+  Trial.pylon[0] = Brain.pylon[0]
+  Trial.frame[0] = Brain.frame[0]
+  for n in 0..65 {
+    Joints.x[n] = Brain.px[n]
+    Joints.y[n] = Brain.py[n]
+    Joints.inv_mass[n] = Brain.inverse[n]
+  }
+  for j in 0..144 {
+    Beams.a[j] = Brain.from[j]
+    Beams.b[j] = Brain.to[j]
+    Beams.kind[j] = Brain.material[j]
+    Beams.gauge[j] = Brain.area[j]
+  }
+}
+
+fn load_graph() {
+  restore_graph(false)
+}
+
+fn edge(slot: i32, start: i32, end: i32, role: Member, area: f32) {
+  let i = clamp(slot, 0, 143)
+  Beams.kind[i] = role
+  Beams.a[i] = start
+  Beams.b[i] = end
+  Beams.gauge[i] = stock_area(role, area)
+}
+
+// Fit the proposed geometry before taking rest lengths. This also covers
+// panels created by merging joints and road contours below a new support.
+fn fit_piers() {
+  for k in 0..3 {
+    if Lab.pier_depth[k] <= 0.0 {
+      continue
+    }
+    let t = Lab.pier_t[k]
+    let station = (t - 0.5) * Lab.gap[0]
+    let top = t * Lab.rise[0] - Lab.pier_depth[k]
+    for i in 0..clamp(Lab.bays[0], 10, 24) {
+      if Beams.kind[i] == Member.Deck {
+        let a = clamp(Beams.a[i], 0, 64)
+        let b = clamp(Beams.b[i], 0, 64)
+        let ax = Joints.x[a]
+        let ay = Joints.y[a]
+        let bx = Joints.x[b]
+        let by = Joints.y[b]
+        let left = bearing_floor(ax, ay, bx, by, station, top, footing(b))
+        let right = bearing_floor(bx, by, ax, ay, station, top, footing(a))
+        if not footing(a) and ay < left {
+          Joints.y[a] = left + 0.001
+        }
+        if not footing(b) and by < right {
+          Joints.y[b] = right + 0.001
+        }
+      }
+    }
+    for n in 1..65 {
+      if not footing(n) and abs(Joints.x[n] - station) < 1.61 {
+        Joints.y[n] = max(Joints.y[n], top + 0.19)
+      }
+    }
+  }
+}
+
+// Rebuild EA/L, damping, cost and lumped dead loads from scratch. There is
+// no mass, force or invisible bearing left at a deleted node. Only terrain
+// sockets can be fixed. The two original banks remain pinned.
+pub action rig_graph() {
+  fit_piers()
+  let bays = clamp(Lab.bays[0], 10, 24)
+  Trial.members[0] = 0
+  Trial.end_slot[0] = 0
+  Trial.cost[0] = 0.0
+  Trial.route[0] = Route.Continuous
+  let mut next = 0
+  for i in 0..144 {
+    let role = Beams.kind[i]
+    Beams.stock[i] = Member.Empty
+    if role == Member.Empty {
+      continue
+    }
+    let a = clamp(Beams.a[i], 0, 64)
+    let b = clamp(Beams.b[i], 0, 64)
+    let dx = Joints.x[b] - Joints.x[a]
+    let dy = Joints.y[b] - Joints.y[a]
+    if dx * dx + dy * dy < 0.01 or (role == Member.Deck and dx < 0.1) {
+      Beams.kind[i] = Member.Empty
+      continue
+    }
+    link(0, i, a, b, role, Beams.gauge[i])
+    if role == Member.Deck and a == next {
+      next = b
+    }
+  }
+  if next != bays {
+    Trial.route[0] = Route.Open
+  }
+  weigh_graph(0)
+  Trial.cost[0] = Trial.cost[0] + 1000.0 * Trial.tower[0]
+  for k in 0..3 {
+    if Trial.pylon[0] > 0.0 and Lab.pier_depth[k] > 0.0 {
+      Trial.cost[0] = Trial.cost[0] + 500.0 * (Trial.pylon[0] + Lab.pier_depth[k])
+    }
+  }
+}
+
+pub action begin_search() {
+  if Lab.origin[0] == Origin.Refit {
+    clear_rival()
+    Brain.epoch[0] = u32(0)
+    Brain.updates[0] = u32(0)
+    Brain.stalled[0] = 0
+    Brain.frontier[0] = 0.0
+    Brain.verdict[0] = Drive.Rolling
+  } else {
+    if Brain.updates[0] == u32(0) {
+      archive(0)
+    }
+    empty_parent()
+  }
+  Brain.root[0] = Clock.rng_state[0]
+  Lab.bays[0] = 2 * clamp(i32(ceil(Lab.gap[0] / 6.0)), 5, 12)
+}
+
+// A batch is resumable. The tick count is a scheduling quantum, never
+// a reason to reject a slow crossing. Code failures are irreversible.
+pub action evaluate_graph(ticks: i32) {
+  let limit = clamp(ticks, 0, 2048)
+  for frame in 0..limit {
+    core_clear_frame_events()
+    simulate_batch(Clock.sim_dt[0], 1)
+    if Lab.rules[0] == Rules.Code and (Trial.broken[0] > 0 or Trial.route[0] != Route.Continuous or Trial.sag[0] >= Lab.gap[0] * 0.05) {
+      Trial.drive[0] = Drive.Stranded
+      return
+    }
+    if Trial.drive[0] != Drive.Rolling and Trial.drive[0] != Drive.Falling {
+      return
+    }
+  }
+}

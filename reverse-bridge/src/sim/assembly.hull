@@ -1,0 +1,180 @@
+use "./sections.hull"
+use "./forces.hull"
+
+uniform hull Site[1] {
+  canyon: Vec4
+  options: Vec4
+  pier_x: Vec4
+  pier_y: Vec4
+  totals: Vec4
+}
+
+// Packed active rows only. Each candidate owns one contiguous range of
+// joints and members. No padding between candidates or upload of zeroes.
+gpu hull Plans[1920] {
+  shape: [1920]Vec4
+  point: [374400]f32
+  edge: [276480]Vec2
+  packed_ends: [138240]u32
+}
+
+gpu hull Fleet[1920] {
+  settled: [1]u32
+  span: [1920]Vec4
+  pose: [1920]Vec4
+  attitude: [1920]Vec4
+  truck: [1920]Vec4
+  motion: [1920]Vec4
+  result: [1920]Vec4
+  outcome: [1920]Vec2
+  step_id: [1920]i32
+  done: [1920]i32
+  shoes: [1920]i32
+  contact_bits: [1920]i32
+  panels: [1920]i32
+  hit0: [1920]Vec4
+  hit1: [1920]Vec4
+  hit2: [1920]Vec4
+  hit3: [1920]Vec4
+  hit4: [1920]Vec4
+  hit5: [1920]Vec4
+  bend: [1920]Vec4
+  roof: [1920]Vec2
+}
+
+gpu hull Failures[1920] {
+  snapped: [1920]u32
+}
+
+gpu hull Nodes[124800] {
+  pos: [124800]Vec4
+  props: [124800]Vec4
+  owner: [124800]i32
+  ports: [124800]u32
+  extra: [124800]u32
+}
+
+gpu hull Links[276480] {
+  ends: [276480]Vec4
+  law: [276480]Vec4
+  owner: [276480]i32
+  modulus: [276480]f32
+  damage: [276480]f32
+  delta: [276480]Vec2
+  bearing: [276480]Vec2
+  load: [276480]Vec4
+}
+
+// The two prefix columns give the owning graph without per-row IDs.
+// A half-open upper bound handles empty graphs and shared boundaries.
+@gpu_fn
+fn plan_owner(row: i32, points: bool, count: i32, plans: Plans) -> i32 {
+  let mut lo = 0
+  let mut hi = count
+  for step in 0..11 {
+    let mid = clamp((lo + hi) >> 1, 0, 1919)
+    let first = select(plans.shape[mid].y, plans.shape[mid].x, points)
+    if i32(first) <= row {
+      lo = mid
+    } else {
+      hi = mid
+    }
+  }
+  return clamp(lo, 0, 1919)
+}
+
+@gpu_fn
+fn endpoints(index: i32, plans: Plans) -> i32 {
+  let word = plans.packed_ends[clamp(index >> 1, 0, 138239)]
+  return i32((word >> u32(16 * (index & 1))) & u32(65535))
+}
+
+// One row per installed member, joint and vehicle. The invocation range is
+// the largest of the three. No mutable scratch is shared between candidates.
+@tune(workgroup: [32, 64, 128, 256], items: [1, 2, 4], vec: [1])
+@compute(64)
+fn assemble(i: i32, links: mut Links, nodes: mut Nodes, fleet: mut Fleet, plans: Plans, site: Site) {
+  if i < i32(site.totals.w) {
+    let flags = i32(plans.shape[i].z)
+    fleet.span[i].x = plans.shape[i].y
+    fleet.span[i].y = f32(flags & 255)
+    fleet.span[i].z = f32((flags >> 8) & 31)
+    fleet.span[i].w = plans.shape[i].w
+    fleet.step_id[i] = 0
+    fleet.done[i] = 0
+    fleet.shoes[i] = 0
+    fleet.truck[i].x = -0.5 * site.canyon.x - (1.49 + axle_reach(site.canyon.z)) + site.options.z
+    fleet.truck[i].y = ride_height(site.canyon.z)
+    fleet.truck[i].z = approach_speed(site.canyon.x, site.canyon.y, site.options.y < 0.5)
+    fleet.truck[i].w = 0.0
+    fleet.motion[i].x = 0.0
+    fleet.motion[i].y = 0.0
+    fleet.motion[i].z = 0.0
+    fleet.motion[i].w = 0.0
+    fleet.result[i].x = 0.0
+    fleet.result[i].y = 0.0
+    fleet.result[i].z = 0.0
+    fleet.result[i].w = f32((flags >> 13) * 8)
+  }
+  if i < i32(site.totals.x) {
+    let owner = clamp(plan_owner(i, true, i32(site.totals.w), plans), 0, 1919)
+    let first = i32(plans.shape[owner].y)
+    let n = i - i32(plans.shape[owner].x)
+    let count = i32(plans.shape[owner].z) & 255
+    let mut degree = 0
+    let mut start = u32(0)
+    let mut tail = u32(0)
+    // Store the first six ordered incidence IDs inline. Only hubs with
+    // higher degree need to scan additional members in the force gather.
+    for j in 0..count {
+      let key = endpoints(first + j, plans)
+      let second = ((key >> 7) & 127) == n
+      if (key & 127) == n or second {
+        let port = u32(2 * j + select(1, 2, second))
+        if degree < 3 {
+          start = start | (port << u32(degree * 9))
+        } else if degree < 6 {
+          tail = tail | (port << u32((degree - 3) * 9))
+        }
+        degree += 1
+      }
+    }
+    nodes.owner[i] = owner
+    nodes.ports[i] = start
+    nodes.extra[i] = tail | select(u32(0), u32(134217728), degree > 6)
+    let im = plans.point[3 * i + 2]
+    let weight = select(0.0, -9.81 / max(0.000001, im), im > 0.0)
+    nodes.pos[i].x = plans.point[3 * i]
+    nodes.pos[i].y = plans.point[3 * i + 1]
+    nodes.pos[i].z = 0.0
+    nodes.pos[i].w = 0.0
+    nodes.props[i].x = im
+    nodes.props[i].y = weight
+    nodes.props[i].z = plans.point[3 * i + 1]
+    nodes.props[i].w = plans.point[3 * i]
+  }
+  if i < i32(site.totals.y) {
+    let key = endpoints(i, plans)
+    let owner = clamp(plan_owner(i, false, i32(site.totals.w), plans), 0, 1919)
+    let offset = i32(plans.shape[owner].x)
+    let role = ((key >> 14) & 3) + 1
+    let rest = plans.edge[i].x
+    let area = plans.edge[i].y
+    let ea = axial_rigidity(area, role)
+    let k = spring_rate(ea, rest)
+    let limit = tensile_limit(area, role)
+    links.owner[i] = owner
+    links.ends[i].x = f32(offset + (key & 127))
+    links.ends[i].y = f32(offset + ((key >> 7) & 127))
+    links.ends[i].z = rest
+    links.ends[i].w = f32(role)
+    links.law[i].x = k
+    links.law[i].y = spring_damper(k)
+    links.law[i].z = limit
+    links.law[i].w = compression_limit(limit, rest, area, role)
+    links.modulus[i] = select(1.0, deck_modulus(area), role == 1)
+    links.damage[i] = 0.0
+    links.delta[i].x = 0.0
+    links.delta[i].y = 0.0
+  }
+}

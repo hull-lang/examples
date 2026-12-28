@@ -1,0 +1,139 @@
+use "./network.hull"
+use "./sections.hull"
+
+// Section width drives area quadratically. Slender stock loses compression
+// capacity faster than tensile strength. A zero material mask leaves only road.
+fn section(output: f32) -> f32 {
+  let width = max(0.0, 0.63 + 0.9 * output)
+  return 0.18 + width * width
+}
+
+fn strut(preference: f32) -> Member {
+  if timber_allowed() and (not steel_allowed() or preference + 0.44 * Brain.context[3] > 0.48) {
+    return Member.Timber
+  }
+  if steel_allowed() {
+    return Member.Steel
+  }
+  return Member.Empty
+}
+
+// Installed dollars per metre of twin truss at unit area. The road includes
+// a fixed plank allowance. Prices are recorded at construction, before damage.
+fn unit_cost(role: Member, area: f32) -> f32 {
+  if role == Member.Deck {
+    return 220.0 + 96.0 * area
+  }
+  if role == Member.Timber {
+    return 82.0 * area
+  }
+  if role == Member.Cable {
+    return 96.0 * area
+  }
+  return 228.0 * area
+}
+
+fn deck_area(output: f32) -> f32 {
+  return 1.12 * section(output)
+}
+
+fn deck_floor() -> f32 {
+  if Lab.rules[0] == Rules.Any {
+    return 0.0
+  }
+  // A straight deck at the minimum of the monotonic section curve. Camber and
+  // every other billable part can only increase this figure.
+  let gap = Lab.gap[0]
+  let rise = Lab.rise[0]
+  return sqrt(gap * gap + rise * rise) * unit_cost(Member.Deck, deck_area(-1.0))
+}
+
+fn stock_area(role: Member, requested: f32) -> f32 {
+  let floor = select(0.08, deck_area(-1.0), role == Member.Deck)
+  return clamp(requested, floor, select(5.0, 2.4, role == Member.Timber))
+}
+
+fn link(candidate: i32, slot: i32, from_node: i32, to_node: i32, role: Member, requested: f32) {
+  if role == Member.Empty {
+    return
+  }
+  let lane = clamp(candidate, 0, 15)
+  let j = clamp(beam_base(lane) + slot, 0, i32(Beams.cap) - 1)
+  let a = clamp(joint_base(lane) + from_node, 0, i32(Joints.cap) - 1)
+  let b = clamp(joint_base(lane) + to_node, 0, i32(Joints.cap) - 1)
+  let dx = Joints.x[b] - Joints.x[a]
+  let dy = Joints.y[b] - Joints.y[a]
+  let len = sqrt(dx * dx + dy * dy)
+  let area = stock_area(role, requested)
+  // EA / L in kN/m. Cables go slack in compression in the axial pass.
+  let ea = axial_rigidity(area, i32(role))
+  let stiffness = spring_rate(ea, len)
+  let limit = tensile_limit(area, i32(role))
+  Beams.a[j] = a
+  Beams.b[j] = b
+  Beams.kind[j] = role
+  Beams.stock[j] = role
+  Beams.peak[j] = 0.0
+  Beams.damage[j] = 0.0
+  Beams.stress[j] = 0.0
+  Beams.rest[j] = len
+  Beams.gauge[j] = area
+  Beams.k[j] = stiffness
+  Beams.damping[j] = spring_damper(stiffness)
+  Beams.tension[j] = limit
+  Beams.compression[j] = compression_limit(limit, len, area, i32(role))
+  Trial.members[lane] = wrapping_add(Trial.members[lane], 1)
+  Trial.end_slot[lane] = max(Trial.end_slot[lane], clamp(slot, 0, 143) + 1)
+  Trial.cost[lane] = Trial.cost[lane] + len * unit_cost(role, area)
+}
+
+// Both the live founder population and the swarm start with the actual
+// installed mass, including the part of each brace carried by the road.
+fn weigh_graph(candidate: i32) {
+  let lane = clamp(candidate, 0, 15)
+  let first = lane * 65
+  for n in 0..65 {
+    Joints.weight[first + n] = 0.0
+  }
+  for j in 0..clamp(Trial.end_slot[lane], 0, 144) {
+    let i = lane * 144 + j
+    let role = Beams.kind[i]
+    if role == Member.Empty {
+      continue
+    }
+    let gauge = Beams.gauge[i]
+    let mut density = 0.0125 * gauge
+    if role == Member.Deck {
+      density = 0.03 + 0.006 * gauge
+    } else if role == Member.Timber {
+      density = 0.006 * gauge
+    } else if role == Member.Cable {
+      density = 0.004 * gauge
+    }
+    let half = 0.5 * Beams.rest[i] * density
+    let a = clamp(Beams.a[i], 0, i32(Joints.cap) - 1)
+    let b = clamp(Beams.b[i], 0, i32(Joints.cap) - 1)
+    Joints.weight[a] = Joints.weight[a] + half
+    Joints.weight[b] = Joints.weight[b] + half
+  }
+  let head = first + clamp(sockets() + 11, 32, 60)
+  if Joints.weight[head] + Joints.weight[head + 1] == 0.0 {
+    Trial.tower[lane] = 0.0
+  }
+  if Joints.weight[head + 2] + Joints.weight[head + 3] + Joints.weight[head + 4] == 0.0 {
+    Trial.pylon[lane] = 0.0
+  }
+  for n in 0..65 {
+    let i = first + n
+    let mass = Joints.weight[i]
+    Joints.rest_x[i] = Joints.x[i]
+    Joints.rest_y[i] = Joints.y[i]
+    Joints.inv_mass[i] = 0.0
+    Joints.weight[i] = 0.0
+    if mass > 0.0 and not footing(n) {
+      Joints.inv_mass[i] = 1.0 / (mass + select(0.095, 0.034, n < Lab.bays[0]))
+      Joints.weight[i] = -9.81 / Joints.inv_mass[i]
+    }
+    Joints.fy[i] = Joints.weight[i]
+  }
+}

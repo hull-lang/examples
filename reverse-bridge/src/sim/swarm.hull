@@ -1,0 +1,369 @@
+use "./assembly.hull"
+use "./springs.hull"
+
+// Scan the road once for all tyre, bumper and roof probes. Keep the first
+// intact panel at each x, even when a failed road has folded back.
+@gpu_fn
+fn road_hits(x: f32, c: f32, s: f32, mass: f32, probes: i32, first: i32, count: i32, shoes: i32, nodes: Nodes, links: Links) -> i32 {
+  let p0 = x + (probe_x(mass, 0) * c - probe_y(mass, 0) * s)
+  let p1 = x + (probe_x(mass, 1) * c - probe_y(mass, 1) * s)
+  let p2 = x + (probe_x(mass, 2) * c - probe_y(mass, 2) * s)
+  let p3 = x + (probe_x(mass, 3) * c - probe_y(mass, 3) * s)
+  let p4 = x + (probe_x(mass, 4) * c - probe_y(mass, 4) * s)
+  let p5 = x + (probe_x(mass, 5) * c - probe_y(mass, 5) * s)
+  let mut found = 0
+  for j in 0..clamp(count, 0, 24) {
+    let m = clamp(first, 0, 276336) + j
+    let a = clamp(i32(links.ends[m].x), 0, 124799)
+    let b = clamp(i32(links.ends[m].y), 0, 124799)
+    let ax = nodes.pos[a].x
+    let bx = nodes.pos[b].x
+    if bx - ax <= 0.05 or links.damage[m] < 0.0 or (shoes & (1 << j)) != 0 {
+      continue
+    }
+    let tag = j + 1
+    found = found | select(0, tag << 0, ax <= p0 and p0 <= bx and (found & (31 << 0)) == 0)
+    found = found | select(0, tag << 5, ax <= p1 and p1 <= bx and (found & (31 << 5)) == 0)
+    if probes > 2 {
+      found = found | select(0, tag << 10, ax <= p2 and p2 <= bx and (found & (31 << 10)) == 0)
+    }
+    if probes == 6 {
+      found = found | select(0, tag << 15, ax <= p3 and p3 <= bx and (found & (31 << 15)) == 0)
+      found = found | select(0, tag << 20, ax <= p4 and p4 <= bx and (found & (31 << 20)) == 0)
+      found = found | select(0, tag << 25, ax <= p5 and p5 <= bx and (found & (31 << 25)) == 0)
+    }
+  }
+  return found
+}
+
+// One invocation per rover. Finish the preceding truss substep first,
+// then resolve the axles, bumpers and roof against the deformed road.
+// The next dispatch consumes these six impulses in probe order.
+@tune(workgroup: [32, 64, 128, 256], items: [1, 2, 4], vec: [1])
+@compute(32)
+fn test_bridges(i: i32, fleet: mut Fleet, nodes: Nodes, links: Links, failures: Failures, site: Site) {
+  if i >= i32(site.totals.w) or fleet.done[i] != 0 {
+    return
+  }
+  let ne = clamp(i32(fleet.span[i].x), 0, 276336)
+  let roads = clamp(i32(fleet.span[i].z), 0, 24)
+  let span = site.canyon.x
+  let bank = span * 0.5
+  let rise = site.canyon.y
+  let mass = site.canyon.z
+  let free = site.options.y > 0.5
+  let step = fleet.step_id[i]
+  let flags = i32(fleet.result[i].w)
+  let mut drive = flags & 7
+  let mut jumped = (flags & 8) != 0
+  let mut broken = i32(failures.snapped[i])
+  let mut shoes = fleet.shoes[i]
+  let mut x = fleet.truck[i].x
+  let mut y = fleet.truck[i].y
+  let mut vx = fleet.truck[i].z
+  let mut vy = fleet.truck[i].w
+  let mut angle = fleet.motion[i].x
+  let mut spin = fleet.motion[i].y
+
+  if not free and step > 0 {
+    // A folded shoe transmits the load on its last substep. Use the axes
+    // from that substep and break the weaker of two still-intact panels.
+    for j in 1..roads {
+      let m = ne + j
+      let prev = m - 1
+      if (shoes & (3 << (j - 1))) != 0 or links.damage[prev] < 0.0 or links.damage[m] < 0.0 or links.ends[prev].y != links.ends[m].x {
+        continue
+      }
+      if folded(links.delta[prev].x, links.delta[prev].y, links.delta[m].x, links.delta[m].y) {
+        // Section modulus stays monotonic when both splice limits saturate.
+        let slot = select(j, j - 1, links.modulus[prev] < links.modulus[m])
+        shoes = shoes | (1 << slot)
+      }
+    }
+    fleet.shoes[i] = shoes
+    if shoes != 0 {
+      for j in 0..roads {
+        broken += (shoes >> j) & 1
+      }
+    }
+  }
+
+  if step % 12 == 0 {
+    let mut progress = fleet.result[i].x
+    let mut sag = fleet.motion[i].w
+    for j in 0..roads {
+      let a = clamp(i32(links.ends[ne + j].x), 0, 124799)
+      let b = clamp(i32(links.ends[ne + j].y), 0, 124799)
+      sag = max(sag, max(abs(nodes.props[a].z - nodes.pos[a].y), abs(nodes.props[b].z - nodes.pos[b].y)))
+    }
+    fleet.motion[i].w = sag
+    if step == i32(site.totals.z) {
+      fleet.pose[i].x = x
+      fleet.pose[i].y = y
+      fleet.pose[i].z = vx
+      fleet.pose[i].w = vy
+      fleet.attitude[i].x = angle
+      fleet.attitude[i].y = spin
+      fleet.attitude[i].z = fleet.motion[i].z
+      fleet.attitude[i].w = sag
+    }
+    if step > 0 and not free and (jumped or broken > 0 or sag >= span * 0.05) {
+      drive = 3
+      progress = min(progress, 0.995)
+    }
+    if drive >= 2 {
+      fleet.done[i] = 1
+      let previous = atomic_add(fleet.settled[0], u32(1))
+      let total = clamp(i32(fleet.span[i].y), 0, 144)
+      fleet.result[i].x = progress
+      fleet.result[i].y = fleet.span[i].w
+      fleet.result[i].z = rating(progress, fleet.span[i].w, site.options.x, span, drive >= 4)
+      fleet.result[i].w = f32(drive + select(0, 8, jumped) + total * 16 + clamp(broken, 0, 144) * 4096)
+      fleet.outcome[i].x = progress
+      fleet.outcome[i].y = fleet.result[i].w
+      return
+    }
+  }
+  fleet.step_id[i] = wrapping_add(step, 1)
+  let mut bits = 0
+  let mut panels = 0
+  let c = cos(angle)
+  let s = sin(angle)
+  let mut fx: f32 = 0.0
+  let mut fy = -9.81 * mass
+  let mut torque: f32 = 0.0
+  let mut tires = 0
+  let wheels = clamp(axles(mass), 2, 3)
+  let cruise = approach_speed(span, rise, not free)
+  let raw_probes = select(wheels, 6, drive == 1 or c < 0.86)
+  let probes = clamp(raw_probes, 2, 6)
+  let hits = road_hits(x, c, s, mass, probes, ne, roads, shoes, nodes, links)
+  for probe in 0..probes {
+    if drive >= 2 {
+      break
+    }
+    let wheel = probe < wheels
+    let lx = probe_x(mass, probe)
+    let ly = probe_y(mass, probe)
+    let radius = probe_radius(mass, probe)
+    let rx = lx * c - ly * s
+    let ry = lx * s + ly * c
+    let tx = x + rx
+    let ty = y + ry
+    let deck = tx > -bank and tx < bank
+    let mut panel = 0
+    if deck {
+      panel = ((hits >> (probe * 5)) & 31) - 1
+      if panel < 0 {
+        continue
+      }
+    }
+    {
+      let j = clamp(panel, 0, 23)
+      let m = ne + j
+      let mut top = select(0.0, rise, tx > 0.0)
+      let mut nx: f32 = 0.0
+      let mut ny: f32 = 1.0
+      let mut u: f32 = 0.0
+      let mut rxv = vx - spin * ry
+      let mut ryv = vy + spin * rx
+      if deck {
+        let a = clamp(i32(links.ends[m].x), 0, 124799)
+        let b = clamp(i32(links.ends[m].y), 0, 124799)
+        let ax = nodes.pos[a].x
+        let bx = nodes.pos[b].x
+        let dx = bx - ax
+        let dy = nodes.pos[b].y - nodes.pos[a].y
+        let len = sqrt(dx * dx + dy * dy)
+        nx = -dy / len
+        ny = dx / len
+        u = (tx - ax) / dx
+        top = nodes.pos[a].y + dy * u
+        rxv -= nodes.pos[a].z * (1.0 - u) + nodes.pos[b].z * u
+        ryv -= nodes.pos[a].w * (1.0 - u) + nodes.pos[b].w * u
+      }
+      let penetration = radius - (ty - top) * ny
+      if penetration <= 0.0 or penetration > 0.6 or (drive == 1 and select(y, ty, deck) < top) {
+        continue
+      }
+      let normal = tire_load(penetration, rxv * nx + ryv * ny, mass)
+      let grip = select(0.92, 0.83, deck) * normal
+      let traction = tire_friction(rxv * ny - ryv * nx, bank + (1.54 + axle_reach(mass)) - x, cruise, mass, wheel, wheel and drive == 0, grip)
+      let px = normal * nx + traction * ny
+      let py = normal * ny - traction * nx
+      fx += px
+      fy += py
+      torque += rx * py - ry * px
+      if wheel and normal > 0.0 {
+        tires += 1
+      }
+      if deck {
+        let moment = normal * u * (1.0 - u) * links.ends[m].z
+        panels = panels | (1 << j)
+        bits = bits | ((j + 1) << (probe * 5))
+        let ax = -px * (1.0 - u)
+        let ay = -py * (1.0 - u)
+        let bx = -px * u
+        let by = -py * u
+        if probe == 0 {
+          fleet.hit0[i].x = ax
+          fleet.hit0[i].y = ay
+          fleet.hit0[i].z = bx
+          fleet.hit0[i].w = by
+          fleet.bend[i].x = moment
+        }
+        if probe == 1 {
+          fleet.hit1[i].x = ax
+          fleet.hit1[i].y = ay
+          fleet.hit1[i].z = bx
+          fleet.hit1[i].w = by
+          fleet.bend[i].y = moment
+        }
+        if probe == 2 {
+          fleet.hit2[i].x = ax
+          fleet.hit2[i].y = ay
+          fleet.hit2[i].z = bx
+          fleet.hit2[i].w = by
+          fleet.bend[i].z = moment
+        }
+        if probe == 3 {
+          fleet.hit3[i].x = ax
+          fleet.hit3[i].y = ay
+          fleet.hit3[i].z = bx
+          fleet.hit3[i].w = by
+          fleet.bend[i].w = moment
+        }
+        if probe == 4 {
+          fleet.hit4[i].x = ax
+          fleet.hit4[i].y = ay
+          fleet.hit4[i].z = bx
+          fleet.hit4[i].w = by
+          fleet.roof[i].x = moment
+        }
+        if probe == 5 {
+          fleet.hit5[i].x = ax
+          fleet.hit5[i].y = ay
+          fleet.hit5[i].z = bx
+          fleet.hit5[i].w = by
+          fleet.roof[i].y = moment
+        }
+      }
+    }
+  }
+  // A cap or shaft can stop an intact rolling truck. Concrete never
+  // supplies road traction or counts as an axle landing on the bank.
+  if drive < 2 and site.pier_x.w > 0.0 {
+    let pier_probes = clamp(3 + wheels, 5, 6)
+    for k in 0..pier_probes {
+      let lx = select(body_offset(mass, k), probe_x(mass, k - 3), k >= 3)
+      let ly = select(0.0, -axle_drop(mass), k >= 3)
+      let rx = lx * c - ly * s
+      let ry = lx * s + ly * c
+      let radius = select(body_radius(mass, k), tire_radius(mass), k >= 3)
+      for z in 0..3 {
+        let station = select(select(site.pier_x.x, site.pier_x.y, z == 1), site.pier_x.z, z == 2)
+        let top = select(select(site.pier_y.x, site.pier_y.y, z == 1), site.pier_y.z, z == 2)
+        let dx = x + rx - station
+        let dy = y + ry - top
+        if dy >= radius or abs(dx) >= radius + 1.72 {
+          continue
+        }
+        let edge = abs(dx) - pier_width(clamp(-dy / (top - site.canyon.w), 0.0, 1.0))
+        let side = select(1.0, -1.0, dx < 0.0)
+        let mut nx = select(0.0, side, edge > dy)
+        let mut ny = select(1.0, 0.0, edge > dy)
+        let dist = pier_distance(edge, dy)
+        let depth = radius - dist
+        if edge > 0.0 and dy > 0.0 {
+          nx = side * edge / dist
+          ny = dy / dist
+        }
+        if depth > 0.0 {
+          let sx = vx - spin * ry
+          let sy = vy + spin * rx
+          let normal = pier_normal(depth, sx * nx + sy * ny)
+          let drag = pier_drag(normal, sy * nx - sx * ny)
+          let px = mass * (normal * nx + drag * ny)
+          let py = mass * (normal * ny - drag * nx)
+          fx += px
+          fy += py
+          torque += rx * py - ry * px
+          drive = 1
+          tires = 0
+        }
+      }
+    }
+  }
+  let mut progress = fleet.result[i].x
+  let mut still = fleet.motion[i].z
+  let h = site.options.w / 12.0
+  if drive == 2 {
+    y -= 3.4 * h
+    angle += spin * h
+  }
+  if drive < 2 {
+    vx += fx / mass * h
+    vy += fy / mass * h
+    spin += torque / pitch_inertia(mass) * h
+    angle += spin * h
+    x += vx * h
+    y += vy * h
+    let height = y - rise * clamp(0.5 + x / span, 0.0, 1.0)
+    if tires == 0 and abs(x) < bank {
+      jumped = true
+      if free {
+        drive = 1
+      }
+    }
+    if free and drive == 1 and tires > 0 and c > 0.65 and y > site.canyon.w + 0.65 {
+      drive = 0
+    }
+    if drive == 0 and ((not free and height < -0.8) or c < 0.25) {
+      drive = 1
+      still = 0.0
+    }
+    if drive == 1 {
+      let side = select(-1.0, 1.0, x > 0.0)
+      if abs(x) > bank - (axle_reach(mass) + 0.14) and y < select(0.0, rise, x > 0.0) {
+        x = side * (bank - (axle_reach(mass) + 0.14))
+        if vx * side > 0.0 {
+          spin = spin * 0.93 - vx * 0.27
+          vx *= -0.24
+        }
+      }
+      still = select(0.0, still + h, abs(vx) + abs(vy) + abs(spin) < 0.5)
+      if still > 0.6 {
+        drive = 3
+      }
+      if y <= site.canyon.w + 0.65 {
+        drive = 2
+      }
+    } else {
+      if tires > 0 and (free or height > -0.25) {
+        let rear = x - axle_reach(mass) * c + axle_drop(mass) * s
+        progress = max(progress, clamp(0.5 + rear / span, 0.0, 0.995))
+        let landed = select(c > 0.95 and abs(vx) < 0.5, c > 0.8, free)
+        if rear >= bank + 0.35 and tires == wheels and landed {
+          drive = select(4, 5, site.options.x > 0.0 and fleet.span[i].w > site.options.x)
+          progress = select(1.0, 0.995, drive == 5)
+        }
+      }
+      still = select(0.0, still + h, vx < 0.5)
+      if still > 0.6 {
+        drive = 3
+      }
+    }
+  }
+
+  fleet.panels[i] = panels
+  fleet.contact_bits[i] = bits
+  fleet.truck[i].x = x
+  fleet.truck[i].y = y
+  fleet.truck[i].z = vx
+  fleet.truck[i].w = vy
+  fleet.motion[i].x = angle
+  fleet.motion[i].y = spin
+  fleet.motion[i].z = still
+  fleet.result[i].x = progress
+  fleet.result[i].w = f32(drive + select(0, 8, jumped))
+}

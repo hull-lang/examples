@@ -1,0 +1,199 @@
+use "../content/defs.hull"
+
+@budget(hull_kb: 256, tables: 16)
+
+enum Round {
+  Testing
+  Disturbed
+  Solved
+}
+
+enum Rules {
+  Code
+  Any
+}
+
+enum Golf {
+  Stop
+  Keep
+}
+
+enum Origin {
+  Neural
+  Refit
+}
+
+enum Run {
+  Population
+  Champion
+}
+
+enum Route {
+  Continuous
+  Open
+  Jump
+}
+
+enum Frame {
+  Truss
+  Suspended
+  Bare
+}
+
+enum Drive {
+  Rolling
+  Falling
+  Submerged
+  Stranded
+  Across
+  OverBudget
+}
+
+hull Lab[1] {
+  gap: f32
+  rise: f32
+  mass: f32
+  river: f32
+  bays: i32
+  // Allowed stock bits: 1 timber, 2 steel, 4 cables and towers.
+  materials: i32
+  rules: Rules
+  golf: Golf
+  run: Run
+  origin: Origin
+  budget: f32
+  deck_floor: f32
+  // Four pins per bank. Negative depth is above the approach.
+  inset: [8]f32
+  depth: [8]f32
+  // Normalized station and depth below the local grade, zero depth if vacant.
+  pier_t: [3]f32
+  pier_depth: [3]f32
+  generation: i32
+  stage: Round
+  elapsed: f32
+  best: f32
+  fitness: f32
+  history: [32]f32
+  samples: i32
+  winner: i32
+  failures: i32
+  tested: u32
+  lap: i32
+  crossings: i32
+  edition: u32
+  shown_distance: f32
+  shown_verdict: Drive
+  saved: f32
+  dropped: i32
+}
+
+// One 16 -> 16 -> 12 spatial network per lane.
+hull Brain[1] {
+  genes: [7616]f32
+  elite: [476]f32
+  input: [8]f32
+  context: [8]f32
+  hidden: [16]f32
+  output: [12]f32
+  root: u32
+  epoch: u32
+  stalled: i32
+  frontier: f32
+  price: f32
+  distance: f32
+  pieces: i32
+  verdict: Drive
+  tower: f32
+  pylon: f32
+  frame: Frame
+  px: [65]f32
+  py: [65]f32
+  inverse: [65]f32
+  from: [144]i32
+  to: [144]i32
+  material: [144]Member
+  area: [144]f32
+  load: [144]f32
+  scores: [7680]f32
+  nominee: i32
+  updates: u32
+  previous: f32
+  gain: f32
+  rival_price: f32
+  rival_count: i32
+  rival_elite: [476]f32
+  rival_px: [65]f32
+  rival_py: [65]f32
+  rival_inverse: [65]f32
+  rival_from: [144]i32
+  rival_to: [144]i32
+  rival_material: [144]Member
+  rival_area: [144]f32
+  rival_load: [144]f32
+}
+
+// SI lengths and seconds, forces in kN, masses in metric tons.
+hull Trial[16] {
+  x: [16]f32
+  y: [16]f32
+  vx: [16]f32
+  vy: [16]f32
+  angle: [16]f32
+  spin: [16]f32
+  wheel: [16]f32
+  fx: [16]f32
+  fy: [16]f32
+  torque: [16]f32
+  contacts: [16]i32
+  drive: [16]Drive
+  route: [16]Route
+  frame: [16]Frame
+  still: [16]f32
+  finished: [16]f32
+  progress: [16]f32
+  intact: [16]f32
+  score: [16]f32
+  sag: [16]f32
+  peak: [16]f32
+  stress: [16]f32
+  members: [16]i32
+  broken: [16]i32
+  cost: [16]f32
+  tower: [16]f32
+  pylon: [16]f32
+  end_slot: [16]i32
+}
+
+// Per lane: up to 25 road, 24 web, 8 cliff pins, 3 bearings, 2 + 3 mast heads.
+hull Joints[1040] {
+  x: [1040]f32
+  y: [1040]f32
+  vx: [1040]f32
+  vy: [1040]f32
+  fx: [1040]f32
+  fy: [1040]f32
+  inv_mass: [1040]f32
+  weight: [1040]f32
+  rest_x: [1040]f32
+  rest_y: [1040]f32
+  bearing_y: [65]f32
+}
+
+hull Beams[2304] {
+  a: [2304]i32
+  b: [2304]i32
+  kind: [2304]Member
+  stock: [2304]Member
+  peak: [2304]f32
+  rest: [2304]f32
+  k: [2304]f32
+  damping: [2304]f32
+  tension: [2304]f32
+  compression: [2304]f32
+  stress: [2304]f32
+  moment: [24]f32  // Per-lane scratch consumed by the same substep.
+  reaction: [96]f32
+  damage: [2304]f32
+  gauge: [2304]f32
+}

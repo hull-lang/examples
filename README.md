@@ -10,6 +10,7 @@ Live WebGPU + Wasm 2.0/SIMD128 showcases built with **[Hull](https://hull-lang.o
 | **[Helm & Hull](helm-and-hull/)** | Hull + `@hull-lang/engine` | 3D stormy-seas naval combat (`1v1` & `4v4`), 4-point wave buoyancy, GPU frustum culling, GPU compute VFX, Wasm SIMD128 micro-NN captain, **0 `.wgsl` files** | **[Play Live](https://hull-lang.github.io/examples/helm-and-hull/)** |
 | **[Cosmos](cosmos/)** | Hull + `@hull-lang/sdk` + Solid 2 | 37 orders of magnitude (`10⁻¹¹ m` to `93 Gly`), **131,072** interactive GPU particles, `@compute(64)`, 3-level HDR bloom, **~48 KB gzip** total | **[Launch Live](https://hull-lang.github.io/examples/cosmos/)** |
 | **[Universe](universe/)** | Hull 0.12.1 + `@hull-lang/sdk` + Solid 2 | **2⁹⁶** (79 octillion) deterministic star systems in **221 KB gzip** (**53 KB** Wasm, **56 KB** WGSL, **0** external assets), **517 KB** fixed SoA slab, **131,072** GPU particles, 256-pt FFT oceans, **1.2–4.5 ms** Retina GPU p95 (**120 Hz**) | **[Fly Live](https://hull-lang.github.io/examples/universe/)** |
+| **[Reverse Bridge Builder](reverse-bridge/)** | Hull 0.14.0 + `@hull-lang/engine` | Design a gorge a neural bridge engineer can't cross: **1,920** parallel WebGPU physics trials per batch (**~18,600 bridges/s**), Wasm-certified cost golf, 4 vehicle loads, live pin/pier editing, **0 `.wgsl` files** | **[Play Live](https://hull-lang.github.io/examples/reverse-bridge/)** |
 
 ---
 
@@ -123,6 +124,42 @@ bun run dev
 bun run test       # Wasm flight, controls, astrophysics and replay
 bun run build      # Typecheck, Vite production build and bundle/shader checks
 bun run qa:pass    # Locked Dawn captures, 5 movies, shader parity and leak checks
+```
+
+---
+
+## 4. Reverse Bridge Builder (`reverse-bridge/`)
+
+> **Design a gorge that a neural bridge engineer can't cross — up to 1,920 parallel WebGPU physics trials per batch with deterministic Wasm certification and zero hand-written `.wgsl` files.**
+
+<p align="center">
+  <a href="https://hull-lang.github.io/examples/reverse-bridge/">
+    <img src="assets/reverse-bridge-strip.jpg" alt="Timber truss, structural collapse, cable-stay bridge, and multi-span viaduct in Reverse Bridge Builder" width="100%" />
+  </a>
+</p>
+
+<p align="center">
+  <img src="assets/reverse-bridge-demo.gif" alt="Live neural bridge evolution and crossing playback in Reverse Bridge Builder" width="78%" />
+</p>
+
+### How It Was Built
+
+1. **Worker WebGPU Swarm + Wasm Certification (`src/sim/swarm.hull` + `src/sim/step.hull` -> `23.4 KB` gzip Wasm, `256 KB` SoA slab):**
+   - A dedicated Web Worker simulates **1,920** candidate bridges in parallel at 720 Hz across four `@tune`-annotated compute kernels (`assemble`, `pull_links`, `move_joints`, `test_bridges`) — reaching **~18,600 bridges/s** in headless Dawn with **11,520/11,520** GPU/Wasm verdict parity.
+   - A 476-weight neural network (`src/sim/network.hull`) seeds trusses, cable stays, and arches, then `mutations.hull` whittles pieces, moves joints, swaps stock, and sizes individual cross-sections. Every nominee is re-certified in deterministic Wasm before it can take the stage.
+2. **100% Pure `.hull -> WGSL` Rendering (`src/render/scene.hull` -> `0` `.wgsl` files):**
+   - Renders twin trusses with live axial/bending stress colors, fracture sparks and splinters, articulated wheels across 4 vehicles (1.8 t Scout to 16 t Titan), alpine rapids, wakes, and editing guides over `@hull-lang/engine` (`1.19 ms` p95 at 1× / `5.98 ms` p95 at 16× on `3456×2234` Retina, `0` GPU leaks).
+3. **Live Architect Toolkit:**
+   - Edit span width (`16–72 m`), cliff elevation (`−5` to `+5 m`), vehicle load, stock toggles (Timber / Steel / Cables), budget caps (`$8k–$200k`), Strict vs. Any% rules, cliff pins (**P**), and river piers (**B**) mid-crossing. [Full controls, $11k timber challenge, and verification guide →](reverse-bridge/).
+
+```sh
+cd reverse-bridge
+bun install --frozen-lockfile
+bun run dev        # Live WebGPU dev server
+bun run check      # Line limits, hull fmt, @budget proof, WGSL verifier
+bun run verify:det # Bit-exact 16-tick rollback + zero reset leak check
+bun run test:sim   # Wasm SIMD physics, mutations, and $11k/$18k challenges
+bun run build      # Hull types, tsc --noEmit, Vite production bundle
 ```
 
 ---

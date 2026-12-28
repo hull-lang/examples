@@ -1,0 +1,210 @@
+use "./assembly.hull"
+
+// The rover, spring and joint phases have independent row domains. Each
+// phase writes its own row and only reads adjacent rows from earlier phases.
+@tune(workgroup: [32, 64, 128, 256], items: [1, 2, 4], vec: [1])
+@compute(64)
+fn pull_links(i: i32, links: mut Links, nodes: Nodes, fleet: Fleet, failures: mut Failures, site: Site) {
+  if i >= i32(site.totals.y) {
+    return
+  }
+  let p = clamp(links.owner[i], 0, 1919)
+  if fleet.done[p] != 0 {
+    return
+  }
+  let j = i - i32(fleet.span[p].x)
+  let deck = links.ends[i].w == 1.0
+  let damage = links.damage[i]
+  if damage < 0.0 or (deck and (fleet.shoes[p] & (1 << j)) != 0) {
+    if deck and site.pier_x.w > 0.0 {
+      links.bearing[i].x = -1000.0
+      links.bearing[i].y = -1000.0
+    }
+    links.load[i].x = 0.0
+    links.load[i].y = 0.0
+    links.load[i].z = 0.0
+    links.load[i].w = 0.0
+    return
+  }
+  let a = clamp(i32(links.ends[i].x), 0, 124799)
+  let b = clamp(i32(links.ends[i].y), 0, 124799)
+  let dx = nodes.pos[b].x - nodes.pos[a].x
+  let dy = nodes.pos[b].y - nodes.pos[a].y
+  let len = max(0.00001, sqrt(dx * dx + dy * dy))
+  let nx = dx / len
+  let ny = dy / len
+  let dvx = nodes.pos[b].z - nodes.pos[a].z
+  let dvy = nodes.pos[b].w - nodes.pos[a].w
+  let ux = (nodes.pos[b].x - nodes.props[b].w) - (nodes.pos[a].x - nodes.props[a].w)
+  let uy = (nodes.pos[b].y - nodes.props[b].z) - (nodes.pos[a].y - nodes.props[a].z)
+  let elongation = extension(dx, dy, ux, uy, len, links.ends[i].z)
+  let force = spring_pull(elongation, links.law[i].x, links.law[i].y, nx * dvx + ny * dvy, links.ends[i].w == 3.0)
+  let mut ax: f32 = 0.0
+  let mut ay: f32 = 0.0
+  let mut bx: f32 = 0.0
+  let mut by: f32 = 0.0
+  let mut moment: f32 = 0.0
+  if deck {
+    if site.pier_x.w > 0.0 {
+      let mut left: f32 = -1000.0
+      let mut right: f32 = -1000.0
+      for k in 0..3 {
+        let x = select(select(site.pier_x.x, site.pier_x.y, k == 1), site.pier_x.z, k == 2)
+        let y = select(select(site.pier_y.x, site.pier_y.y, k == 1), site.pier_y.z, k == 2)
+        let ax = nodes.pos[a].x
+        let ay = nodes.pos[a].y
+        let bx = nodes.pos[b].x
+        let by = nodes.pos[b].y
+        left = max(left, bearing_floor(ax, ay, bx, by, x, y, nodes.props[b].x == 0.0))
+        right = max(right, bearing_floor(bx, by, ax, ay, x, y, nodes.props[a].x == 0.0))
+      }
+      links.bearing[i].x = left
+      links.bearing[i].y = right
+    }
+    if site.options.y < 0.5 {
+      links.delta[i].x = dx
+      links.delta[i].y = dy
+    }
+    if (fleet.panels[p] & (1 << j)) != 0 {
+      let bits = fleet.contact_bits[p]
+      if ((bits >> 0) & 31) == j + 1 {
+        ax += fleet.hit0[p].x
+        ay += fleet.hit0[p].y
+        bx += fleet.hit0[p].z
+        by += fleet.hit0[p].w
+        moment = max(moment, fleet.bend[p].x)
+      }
+      if ((bits >> 5) & 31) == j + 1 {
+        ax += fleet.hit1[p].x
+        ay += fleet.hit1[p].y
+        bx += fleet.hit1[p].z
+        by += fleet.hit1[p].w
+        moment = max(moment, fleet.bend[p].y)
+      }
+      if ((bits >> 10) & 31) == j + 1 {
+        ax += fleet.hit2[p].x
+        ay += fleet.hit2[p].y
+        bx += fleet.hit2[p].z
+        by += fleet.hit2[p].w
+        moment = max(moment, fleet.bend[p].z)
+      }
+      if ((bits >> 15) & 31) == j + 1 {
+        ax += fleet.hit3[p].x
+        ay += fleet.hit3[p].y
+        bx += fleet.hit3[p].z
+        by += fleet.hit3[p].w
+        moment = max(moment, fleet.bend[p].w)
+      }
+      if ((bits >> 20) & 31) == j + 1 {
+        ax += fleet.hit4[p].x
+        ay += fleet.hit4[p].y
+        bx += fleet.hit4[p].z
+        by += fleet.hit4[p].w
+        moment = max(moment, fleet.roof[p].x)
+      }
+      if ((bits >> 25) & 31) == j + 1 {
+        ax += fleet.hit5[p].x
+        ay += fleet.hit5[p].y
+        bx += fleet.hit5[p].z
+        by += fleet.hit5[p].w
+        moment = max(moment, fleet.roof[p].y)
+      }
+    }
+  }
+  let load = utilization(force, links.law[i].z, links.law[i].w, moment, links.modulus[i])
+  let stress = damage + max(0.0, load - 1.0) * (site.options.w / 12.0)
+  let snapped = tears(load, stress)
+  if snapped {
+    let previous = atomic_add(failures.snapped[p], u32(1))
+  }
+  links.damage[i] = select(stress, -1.0, snapped)
+  let px = select(nx * force, 0.0, snapped)
+  let py = select(ny * force, 0.0, snapped)
+  links.load[i].x = ax + px
+  links.load[i].y = ay + py
+  links.load[i].z = bx - px
+  links.load[i].w = by - py
+}
+
+@tune(workgroup: [32, 64, 128, 256], items: [1, 2, 4], vec: [1])
+@compute(64)
+fn move_joints(i: i32, nodes: mut Nodes, links: Links, fleet: Fleet, site: Site) {
+  if i >= i32(site.totals.x) {
+    return
+  }
+  let p = clamp(nodes.owner[i], 0, 1919)
+  let im = nodes.props[i].x
+  if im <= 0.0 or fleet.done[p] != 0 {
+    return
+  }
+  let ne = clamp(i32(fleet.span[p].x), 0, 276336)
+  let mut floor: f32 = -1000.0
+  let roads = i32(fleet.span[p].z)
+  let mut sum_x: f32 = 0.0
+  let mut sum_y = nodes.props[i].y
+  let mut ports = nodes.ports[i]
+  let mut last = ne
+  for j in 0..6 {
+    if j == 3 {
+      ports = nodes.extra[i]
+    }
+    let port = i32(ports & u32(511)) - 1
+    if port < 0 {
+      break
+    }
+    let m = ne + clamp(port >> 1, 0, 143)
+    let second = (port & 1) != 0
+    // Deck edges precede every other port. A road node has at most two.
+    if site.pier_x.w > 0.0 and m < ne + roads {
+      floor = max(floor, select(links.bearing[m].x, links.bearing[m].y, second))
+    }
+    sum_x += select(links.load[m].x, links.load[m].z, second)
+    sum_y += select(links.load[m].y, links.load[m].w, second)
+    ports = ports >> u32(9)
+    last = m + 1
+  }
+  if nodes.extra[i] >= u32(134217728) {
+    for m in last..ne + clamp(i32(fleet.span[p].y), 0, 144) {
+      if links.ends[m].x == f32(i) {
+        sum_x += links.load[m].x
+        sum_y += links.load[m].y
+      }
+      if links.ends[m].y == f32(i) {
+        sum_x += links.load[m].z
+        sum_y += links.load[m].w
+      }
+    }
+  }
+  let h = site.options.w / 12.0
+  let damping = 1.0 - 1.28 * h
+  let dx = (nodes.pos[i].z + sum_x * im * h) * damping
+  let dy = (nodes.pos[i].w + sum_y * im * h) * damping
+  nodes.pos[i].x = nodes.pos[i].x + dx * h
+  nodes.pos[i].y = nodes.pos[i].y + dy * h
+  nodes.pos[i].z = dx
+  nodes.pos[i].w = dy
+  if site.pier_x.w > 0.0 {
+    if nodes.pos[i].y < floor {
+      nodes.pos[i].y = floor
+      nodes.pos[i].w = max(0.0, nodes.pos[i].w)
+    }
+    for k in 0..3 {
+      let station = select(select(site.pier_x.x, site.pier_x.y, k == 1), site.pier_x.z, k == 2)
+      let top = select(select(site.pier_y.x, site.pier_y.y, k == 1), site.pier_y.z, k == 2)
+      if nodes.pos[i].y >= top + 0.19 or abs(nodes.pos[i].x - station) >= 1.91 {
+        continue
+      }
+      let depth = joint_clearance(nodes.pos[i].x, nodes.pos[i].y, station, top, site.canyon.w)
+      if depth > 0.0 {
+        if top + 0.19 - nodes.pos[i].y < depth {
+          nodes.pos[i].y = top + 0.19
+          nodes.pos[i].w = max(0.0, nodes.pos[i].w)
+        } else {
+          let side = select(1.0, -1.0, nodes.pos[i].x < station)
+          nodes.pos[i].x = nodes.pos[i].x + side * depth
+          nodes.pos[i].z = side * max(0.0, side * nodes.pos[i].z)
+        }
+      }
+    }
+  }
+}

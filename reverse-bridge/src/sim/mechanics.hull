@@ -1,0 +1,258 @@
+use "./vehicle.hull"
+use "./sections.hull"
+
+fn fracture(candidate: i32, slot: i32) {
+  let p = clamp(candidate, 0, 15)
+  let i = clamp(slot, 0, i32(Beams.cap) - 1)
+  let deck = Beams.kind[i] == Member.Deck
+  let wood = Beams.kind[i] == Member.Timber
+  Beams.kind[i] = Member.Snapped
+  Trial.broken[p] = wrapping_add(Trial.broken[p], 1)
+  Trial.members[p] = wrapping_sub(Trial.members[p], 1)
+  if p == 0 {
+    let a = clamp(Beams.a[i], 0, i32(Joints.cap) - 1)
+    let b = clamp(Beams.b[i], 0, i32(Joints.cap) - 1)
+    let x = (Joints.x[a] + Joints.x[b]) * 0.5
+    let y = (Joints.y[a] + Joints.y[b]) * 0.5
+    let vx = (Joints.vx[a] + Joints.vx[b]) * 0.5
+    let vy = (Joints.vy[a] + Joints.vy[b]) * 0.5
+    let timber = select(u32(0), u32(0xe7a351), deck)
+    push_vfx(select(u32(1), u32(3), wood), x, y, 1.61, vx, vy, 0.0, Beams.rest[i], select(timber, u32(0xbb652e), wood))
+  }
+}
+
+// Scratch is reused only within a single lane and substep. Capture both
+// endpoint constraints before Euler updates either joint, as on the GPU.
+fn bearing_contacts(candidate: i32) {
+  let p = clamp(candidate, 0, 15)
+  let base = p * 65
+  for j in 0..65 {
+    Joints.bearing_y[j] = -1000.0
+  }
+  for k in 0..3 {
+    if Lab.pier_depth[k] <= 0.0 {
+      continue
+    }
+    let t = Lab.pier_t[k]
+    let x = (t - 0.5) * Lab.gap[0]
+    let y = t * Lab.rise[0] - Lab.pier_depth[k]
+    for j in 0..clamp(Lab.bays[0], 10, 24) {
+      let i = p * 144 + j
+      if Beams.kind[i] != Member.Deck {
+        continue
+      }
+      let a = clamp(Beams.a[i], 0, i32(Joints.cap) - 1)
+      let b = clamp(Beams.b[i], 0, i32(Joints.cap) - 1)
+      let u = clamp(a - base, 0, 64)
+      let v = clamp(b - base, 0, 64)
+      let ax = Joints.x[a]
+      let ay = Joints.y[a]
+      let bx = Joints.x[b]
+      let by = Joints.y[b]
+      Joints.bearing_y[u] = max(Joints.bearing_y[u], bearing_floor(ax, ay, bx, by, x, y, Joints.inv_mass[b] == 0.0))
+      Joints.bearing_y[v] = max(Joints.bearing_y[v], bearing_floor(bx, by, ax, ay, x, y, Joints.inv_mass[a] == 0.0))
+    }
+  }
+}
+
+fn block_joints(candidate: i32) {
+  let base = clamp(candidate, 0, 15) * 65
+  for j in 0..65 {
+    let i = base + j
+    if Joints.inv_mass[i] == 0.0 {
+      continue
+    }
+    if Joints.y[i] < Joints.bearing_y[j] {
+      Joints.y[i] = Joints.bearing_y[j]
+      Joints.vy[i] = max(0.0, Joints.vy[i])
+    }
+    for k in 0..3 {
+      let t = Lab.pier_t[k]
+      let top = t * Lab.rise[0] - Lab.pier_depth[k]
+      let station = (t - 0.5) * Lab.gap[0]
+      if Lab.pier_depth[k] <= 0.0 or Joints.y[i] >= top + 0.19 or abs(Joints.x[i] - station) >= 1.91 {
+        continue
+      }
+      let depth = joint_clearance(Joints.x[i], Joints.y[i], station, top, Lab.river[0])
+      if depth > 0.0 {
+        if top + 0.19 - Joints.y[i] < depth {
+          Joints.y[i] = top + 0.19
+          Joints.vy[i] = max(0.0, Joints.vy[i])
+        } else {
+          let side = select(1.0, -1.0, Joints.x[i] < station)
+          Joints.x[i] = Joints.x[i] + side * depth
+          Joints.vx[i] = side * max(0.0, side * Joints.vx[i])
+        }
+      }
+    }
+  }
+}
+
+fn axial(candidate: i32, dt: f32) {
+  let p = clamp(candidate, 0, 15)
+  let mut worst: f32 = 0.0
+  let base = p * (i32(Beams.cap) / 16)
+  let bays = clamp(Lab.bays[0], 10, 24)
+  let end = clamp(Trial.end_slot[p], 0, i32(Beams.cap) / 16)
+  for j in 0..end {
+    let i = base + j
+    let kind = Beams.kind[i]
+    if kind == Member.Empty or kind == Member.Snapped {
+      continue
+    }
+    let a = clamp(Beams.a[i], 0, i32(Joints.cap) - 1)
+    let b = clamp(Beams.b[i], 0, i32(Joints.cap) - 1)
+    let dx = Joints.x[b] - Joints.x[a]
+    let dy = Joints.y[b] - Joints.y[a]
+    let len = max(0.00001, sqrt(dx * dx + dy * dy))
+    let nx = dx / len
+    let ny = dy / len
+    let dvx = Joints.vx[b] - Joints.vx[a]
+    let dvy = Joints.vy[b] - Joints.vy[a]
+    let ux = (Joints.x[b] - Joints.rest_x[b]) - (Joints.x[a] - Joints.rest_x[a])
+    let uy = (Joints.y[b] - Joints.rest_y[b]) - (Joints.y[a] - Joints.rest_y[a])
+    let mut elongation = extension(dx, dy, ux, uy, len, Beams.rest[i])
+    // A brace installed on a moving bridge has a later rest length
+    // than the original joint snapshot.
+    if Lab.stage[0] == Round.Disturbed {
+      let x0 = Joints.rest_x[b] - Joints.rest_x[a]
+      let y0 = Joints.rest_y[b] - Joints.rest_y[a]
+      if sqrt(x0 * x0 + y0 * y0) != Beams.rest[i] {
+        elongation = len - Beams.rest[i]
+      }
+    }
+    let force = spring_pull(elongation, Beams.k[i], Beams.damping[i], nx * dvx + ny * dvy, kind == Member.Cable)
+    let mut modulus: f32 = 1.0
+    let mut moment: f32 = 0.0
+    let slot = clamp(j, 0, 23)
+    if kind == Member.Deck {
+      modulus = deck_modulus(Beams.gauge[i])
+      moment = Beams.moment[slot]
+      Beams.moment[slot] = 0.0
+    }
+    let load = utilization(force, Beams.tension[i], Beams.compression[i], moment, modulus)
+    Beams.stress[i] = select(-load, load, force >= 0.0)
+    Beams.peak[i] = max(Beams.peak[i], load)
+    worst = max(worst, load)
+    Beams.damage[i] = Beams.damage[i] + max(0.0, load - 1.0) * dt
+    let snapped = tears(load, Beams.damage[i])
+    if snapped {
+      fracture(p, i)
+    }
+    let px = select(nx * force, 0.0, snapped)
+    let py = select(ny * force, 0.0, snapped)
+    if kind == Member.Deck {
+      let k = slot * 4
+      Joints.fx[a] = Joints.fx[a] + (Beams.reaction[k] + px)
+      Joints.fy[a] = Joints.fy[a] + (Beams.reaction[k + 1] + py)
+      Joints.fx[b] = Joints.fx[b] + (Beams.reaction[k + 2] - px)
+      Joints.fy[b] = Joints.fy[b] + (Beams.reaction[k + 3] - py)
+      Beams.reaction[k] = 0.0
+      Beams.reaction[k + 1] = 0.0
+      Beams.reaction[k + 2] = 0.0
+      Beams.reaction[k + 3] = 0.0
+    } else {
+      Joints.fx[a] = Joints.fx[a] + px
+      Joints.fy[a] = Joints.fy[a] + py
+      Joints.fx[b] = Joints.fx[b] - px
+      Joints.fy[b] = Joints.fy[b] - py
+    }
+  }
+  // Code shoes have a 15° stop. Any% uses freely articulated pins.
+  if Lab.rules[0] == Rules.Code {
+    for j in 0..bays {
+      let i = base + j
+      if Beams.kind[i] != Member.Deck {
+        continue
+      }
+      let a = clamp(Beams.a[i], 0, i32(Joints.cap) - 1)
+      let b = clamp(Beams.b[i], 0, i32(Joints.cap) - 1)
+      let next = clamp(base + b - joint_base(p), 0, i32(Beams.cap) - 1)
+      if Beams.kind[next] == Member.Deck and Beams.a[next] == b {
+        let c = clamp(Beams.b[next], 0, i32(Joints.cap) - 1)
+        if folded(Joints.x[b] - Joints.x[a], Joints.y[b] - Joints.y[a], Joints.x[c] - Joints.x[b], Joints.y[c] - Joints.y[b]) {
+          fracture(p, select(next, i, Beams.gauge[i] < Beams.gauge[next]))
+        }
+      }
+    }
+  }
+  Trial.stress[p] = max(Trial.stress[p], worst)
+  Trial.peak[p] = max(Trial.peak[p], worst)
+}
+
+// Process every candidate at the same simulation time. Collisions scatter
+// point loads to joints, then contiguous SoA loops integrate the joint rows.
+// The compiler can issue SIMD128 loads, multiplies and stores across joints.
+@tune(tile: [0, 32], unroll: [1, 2, 4])
+fn simulate_batch(dt: f32, count: i32) {
+  let lanes = clamp(count, 1, 16)
+  let stride = i32(Joints.cap) / 16
+  // Background trials have no debris animation. Hold their terminal tick
+  // like the GPU so fractures during another lane's replay cannot re-score
+  // a finished crossing. Lane zero stays live through the visible splash.
+  let mut done = 0
+  for p in 0..lanes {
+    if p != 0 and Trial.drive[p] != Drive.Rolling and Trial.drive[p] != Drive.Falling {
+      done = done | (1 << p)
+      Trial.finished[p] = Trial.finished[p] + dt
+    } else {
+      Trial.stress[p] = 0.0
+    }
+  }
+  // Symplectic Euler at 720 Hz. Fixed supports have zero inverse mass.
+  let h = dt / 12.0
+  let damping = 1.0 - 1.28 * h
+  let piers = Lab.pier_depth[0] + Lab.pier_depth[1] + Lab.pier_depth[2] > 0.0
+  for sub in 0..12 {
+    for p in 0..lanes {
+      if (done & (1 << p)) != 0 {
+        continue
+      }
+      if Trial.drive[p] == Drive.Rolling or Trial.drive[p] == Drive.Falling {
+        roll(p, h)
+      } else {
+        Trial.finished[p] = Trial.finished[p] + h
+        if Trial.drive[p] == Drive.Submerged {
+          Trial.y[p] = Trial.y[p] - 3.4 * h
+          Trial.angle[p] = Trial.angle[p] + Trial.spin[p] * h
+        }
+      }
+      if piers {
+        bearing_contacts(p)
+      }
+      axial(p, h)
+      let base = p * stride
+      for i in base..base + stride {
+        Joints.vx[i] = (Joints.vx[i] + Joints.fx[i] * Joints.inv_mass[i] * h) * damping
+        Joints.vy[i] = (Joints.vy[i] + Joints.fy[i] * Joints.inv_mass[i] * h) * damping
+      }
+      for i in base..base + stride {
+        Joints.x[i] = Joints.x[i] + Joints.vx[i] * h
+        Joints.y[i] = Joints.y[i] + Joints.vy[i] * h
+        Joints.fx[i] = 0.0
+        Joints.fy[i] = Joints.weight[i]
+      }
+      if piers {
+        block_joints(p)
+      }
+    }
+  }
+  for p in 0..lanes {
+    if (done & (1 << p)) != 0 {
+      continue
+    }
+    for j in 0..clamp(Lab.bays[0], 10, 24) {
+      let slot = p * (i32(Beams.cap) / 16) + j
+      if Beams.stock[slot] == Member.Deck {
+        let a = clamp(Beams.a[slot], 0, i32(Joints.cap) - 1)
+        let b = clamp(Beams.b[slot], 0, i32(Joints.cap) - 1)
+        let sag = max(abs(Joints.rest_y[a] - Joints.y[a]), abs(Joints.rest_y[b] - Joints.y[b]))
+        Trial.sag[p] = max(Trial.sag[p], sag)
+      }
+    }
+    if Trial.drive[p] == Drive.Across and Lab.rules[0] == Rules.Code and (Trial.broken[p] > 0 or Trial.sag[p] >= Lab.gap[0] * 0.05 or Trial.route[p] != Route.Continuous) {
+      Trial.drive[p] = Drive.Stranded
+      Trial.progress[p] = 0.995
+    }
+  }
+}

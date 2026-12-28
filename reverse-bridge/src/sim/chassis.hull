@@ -1,0 +1,102 @@
+// Longitudinal section of the four cooked vehicles (metres). The Dumper
+// has a driven tandem, so its second rear axle takes the rear bumper slot.
+// Both backends gather the three normal loads independently in probe order.
+@shared
+fn axles(mass: f32) -> i32 {
+  return select(2, 3, mass > 6.0 and mass < 12.0)
+}
+
+@shared
+fn axle_reach(mass: f32) -> f32 {
+  return select(select(1.16, 1.3, mass > 3.0), select(1.96, 2.27, mass >= 12.0), mass > 6.0)
+}
+
+@shared
+fn tire_radius(mass: f32) -> f32 {
+  return select(select(0.49, 0.55, mass > 3.0), select(0.56, 0.84, mass >= 12.0), mass > 6.0)
+}
+
+@shared
+fn axle_drop(mass: f32) -> f32 {
+  return select(select(0.5, 0.56, mass > 3.0), select(0.69, 0.87, mass >= 12.0), mass > 6.0)
+}
+
+@shared
+fn ride_height(mass: f32) -> f32 {
+  return axle_drop(mass) + tire_radius(mass) - 0.032
+}
+
+// A strict test driver limits crest acceleration to a quarter of gravity.
+// The two vertical curves have peak curvature 4 * rise / span². With
+// jumps allowed the driver takes the same approach at full speed.
+@shared
+fn approach_speed(span: f32, rise: f32, strict: bool) -> f32 {
+  if strict and abs(rise) > 0.0 {
+    return min(7.6, sqrt(0.25 * 9.81 * span * span / (4.0 * abs(rise))))
+  }
+  return 7.6
+}
+
+@shared
+fn pitch_inertia(mass: f32) -> f32 {
+  let factor = select(select(1.37, 1.79, mass > 3.0), select(3.32, 4.72, mass >= 12.0), mass > 6.0)
+  return mass * factor
+}
+
+@shared
+fn bumper(mass: f32) -> f32 {
+  return select(select(1.85, 2.07, mass > 3.0), select(2.64, 3.08, mass >= 12.0), mass > 6.0)
+}
+
+@shared
+fn probe_x(mass: f32, index: i32) -> f32 {
+  let front = (index & 1) == 1
+  let side = select(-1.0, 1.0, front)
+  if index < 2 {
+    return side * axle_reach(mass)
+  }
+  if index == 2 and axles(mass) == 3 {
+    return -0.68
+  }
+  if index < 4 {
+    return side * bumper(mass)
+  }
+  if mass > 6.0 {
+    return select(-1.86, 1.92, front)
+  }
+  return select(select(-0.6, 0.5, front), select(-1.45, 0.56, front), mass > 3.0)
+}
+
+@shared
+fn probe_y(mass: f32, index: i32) -> f32 {
+  if index < axles(mass) {
+    return -axle_drop(mass)
+  }
+  if index < 4 {
+    return select(-0.26, -0.42, mass > 6.0)
+  }
+  let roof = select(select(0.91, 1.14, mass > 3.0), select(1.26, 1.67, mass >= 12.0), mass > 6.0)
+  return roof
+}
+
+@shared
+fn probe_radius(mass: f32, index: i32) -> f32 {
+  if index < axles(mass) {
+    return tire_radius(mass)
+  }
+  return select(select(0.16, 0.19, index >= 4), 0.28, mass > 6.0)
+}
+
+// Three rounded chassis sections cover the nose, belly and tail. Wheel
+// contacts run in addition to these, including when driving on intact road.
+@shared
+fn body_radius(mass: f32, index: i32) -> f32 {
+  let ride = ride_height(mass)
+  return select(ride * 0.82, ride, index == 1)
+}
+
+@shared
+fn body_offset(mass: f32, index: i32) -> f32 {
+  let reach = bumper(mass) + probe_radius(mass, 3) - body_radius(mass, 0)
+  return f32(index - 1) * reach
+}

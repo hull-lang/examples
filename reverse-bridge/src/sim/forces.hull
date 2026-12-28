@@ -1,0 +1,111 @@
+use "./chassis.hull"
+
+// The Wasm and WebGPU integrators use the same contact and failure laws.
+// Compression limits already include Euler slenderness at the rest length.
+@shared
+fn spring_pull(delta: f32, k: f32, damper: f32, speed: f32, cable: bool) -> f32 {
+  let pull = delta * k + damper * speed
+  if cable {
+    return select(0.0, max(pull, 0.0), delta > 0.0)
+  }
+  return pull
+}
+
+@shared
+fn utilization(force: f32, tensile: f32, buckle: f32, moment: f32, modulus: f32) -> f32 {
+  let limit = select(buckle, tensile, force >= 0.0)
+  let axial = abs(force / limit)
+  // Splice tension peaks at the hinge. Bending peaks under the axle,
+  // where the continuous panel has twice the net tensile section.
+  let fiber = select(axial, 0.5 * axial, force > 0.0)
+  return max(axial, fiber + moment / modulus)
+}
+
+@shared
+fn tears(load: f32, damage: f32) -> bool {
+  return load > 1.85 or damage >= 0.004
+}
+
+@shared
+fn folded(dx: f32, dy: f32, ex: f32, ey: f32) -> bool {
+  return abs(dx * ey - dy * ex) > 0.2679492 * (dx * ex + dy * ey)
+}
+
+@shared
+fn tire_load(depth: f32, vn: f32, mass: f32) -> f32 {
+  // Spring preload and damping scale with the rated load per axle.
+  let scale = mass / (0.9 * f32(axles(mass)))
+  return max(275.0 * depth - 18.0 * vn, 0.0) * scale
+}
+
+@shared
+fn tire_friction(vt: f32, distance: f32, cruise: f32, mass: f32, wheel: bool, powered: bool, grip: f32) -> f32 {
+  let goal = min(cruise, sqrt(12.0 * max(0.0, distance)))
+  let slip = select(-vt * 2.8, -vt * 0.12, wheel)
+  let motor = select(slip, (goal - vt) * 2.8, powered) * mass * (2.0 / f32(axles(mass)))
+  return clamp(motor, -grip, grip)
+}
+
+@shared
+fn pier_width(h: f32) -> f32 {
+  return max(0.72 + 0.41 * h, max(min(1.42, 1.97 - 5.7 * h), 1.72 - 4.1 * (1.0 - h)))
+}
+
+// A circle outside both slab faces touches their rounded corner. The
+// normal and sliding accelerations are mass-independent for rigid concrete.
+@shared
+fn pier_distance(edge: f32, dy: f32) -> f32 {
+  if edge > 0.0 and dy > 0.0 {
+    return sqrt(edge * edge + dy * dy)
+  }
+  return max(edge, dy)
+}
+
+@shared
+fn pier_normal(depth: f32, vn: f32) -> f32 {
+  return max(0.0, 1250.0 * depth - 42.0 * vn)
+}
+
+@shared
+fn pier_drag(normal: f32, slip: f32) -> f32 {
+  return clamp(5.0 * slip, -0.63 * normal, 0.63 * normal)
+}
+
+// Minimum height at one end of a panel. The lowest point above the
+// bearing is at an end of the overlap interval, even on a steep ramp.
+// Translate the supporting line up to the shoe. A pinned far end instead
+// rotates the line about the pin. A gap is not a source of contact.
+@shared
+fn bearing_floor(ax: f32, ay: f32, bx: f32, by: f32, station: f32, top: f32, pinned: bool) -> f32 {
+  let lo = max(min(ax, bx), station - 1.42)
+  let hi = min(max(ax, bx), station + 1.42)
+  if lo > hi {
+    return -1000.0
+  }
+  let deck = top + 0.49
+  let dx = bx - ax
+  if abs(dx) < 0.001 {
+    return deck
+  }
+  let hit = select(lo, hi, (by - ay) * dx < 0.0)
+  let u = clamp((hit - ax) / dx, 0.0, 1.0)
+  if pinned {
+    return (deck - by * u) / max(0.001, 1.0 - u)
+  }
+  return deck - (by - ay) * u
+}
+
+@shared
+fn joint_clearance(x: f32, y: f32, station: f32, top: f32, river: f32) -> f32 {
+  let h = clamp((top - y) / (top - river), 0.0, 1.0)
+  return pier_width(h) + 0.19 - abs(x - station)
+}
+
+@shared
+fn rating(progress: f32, price: f32, budget: f32, span: f32, completed: bool) -> f32 {
+  let excess = select(0.0, max(0.0, price / max(1.0, budget) - 1.0), budget > 0.0)
+  if completed {
+    return 100.0 + 30.0 / (1.0 + price / (span * 500.0) + 1.8 * excess)
+  }
+  return 100.0 * progress / (1.0 + 0.18 * excess)
+}

@@ -1,0 +1,295 @@
+use "./mutations.hull"
+
+// Mix local ES offspring with correlated, wider section mutations. The
+// network still decides the frame, geometry, stock and each bay's gauge.
+fn neural_child(id: i32) {
+  let fresh = (id & 3) != 0
+  let scale = 0.07 + 0.3 * core_rand_f32()
+  for j in 0..476 {
+    let noise = core_rand_f32() + core_rand_f32() + core_rand_f32() - 1.5
+    let w = select(Brain.elite[j] + scale * noise, 0.32 * noise, fresh)
+    Brain.genes[j] = clamp(w, -3.0, 3.0)
+  }
+  if fresh {
+    let size = 0.05 + core_rand_f32() * 2.2
+    Brain.genes[272] = core_rand_f32() * 1.8 - 0.52
+    Brain.genes[274] = size
+    Brain.genes[275] = size + core_rand_f32() - 0.32
+    Brain.genes[276] = size + core_rand_f32() - 0.32
+    Brain.genes[277] = select(0.72, -0.5, (id & 8) != 0)
+    Brain.genes[278] = select(-0.76, 1.6, (id & 16) != 0)
+    Brain.genes[279] = core_rand_f32() * 1.7 - 0.45
+    Brain.genes[472] = core_rand_f32() * 2.0 - 0.26
+    Brain.genes[473] = core_rand_f32() * 2.0 - 0.26
+    Brain.genes[474] = size
+    Brain.genes[475] = core_rand_f32() * 1.75 - 0.8
+  }
+}
+
+// An additional Any% proposal distribution. Warp the road into an asymmetric
+// catenary or kicker, then cut road panels and test non-driveable ties in
+// their place. These seeds get no special treatment in physics or pricing.
+fn contour(explore: bool) {
+  clear_lane(0)
+  seats(0)
+  Trial.frame[0] = Frame.Bare
+  let n = clamp(Lab.bays[0], 10, 24)
+  let span = Lab.gap[0]
+  let unit = span / f32(n)
+  infer_bay(0, 0.5)
+  let depth = span * (0.038 + 0.061 * core_rand_f32() + 0.012 * Brain.output[0])
+  let skew = 0.97 * (core_rand_f32() - 0.5)
+  let power = 0.87 + 0.58 * core_rand_f32()
+  let lift = select(0.0, span * (core_rand_f32() - 0.24) * 0.25, core_rand_f32() < 0.19)
+  let a = (0.29 + 0.74 * core_rand_f32()) * unit
+  let b = (0.25 + 0.76 * core_rand_f32()) * unit
+  let width = sqrt(span * Lab.mass[0]) * (0.292 + 0.095 * core_rand_f32())
+  let mut clip = 1 + pick(4)
+  if explore {
+    // Seek a different load path with two open ends or a third gap in
+    // the road. The main group still tries zero or one opening.
+    clip = select(3, 7, core_rand_f32() < 0.22)
+  }
+  let hole = pick(n)
+  for j in 0..n {
+    let u = (a + f32(j - 1) * (span - a - b) / f32(n - 2)) / span
+    infer_bay(0, clamp(u, 0.0, 1.0))
+    if j > 0 {
+      let bow = pow(4.0 * u * (1.0 - u), power)
+      let ramp = max(0.0, 1.0 - 3.0 * abs(u - 0.4))
+      Joints.x[j] = (u - 0.5) * span
+      Joints.y[j] = u * Lab.rise[0] + lift * ramp - depth * bow * (1.0 + skew * (u - 0.5) + 0.04 * Brain.output[1])
+    }
+    let cut = (j == 0 and (clip & 1) != 0) or (j == n - 1 and (clip & 2) != 0) or (clip >= 4 and j == hole)
+    if cut and Lab.materials[0] != 0 {
+      let stock = random_stock()
+      let area = width * (1.2 + 0.48 * core_rand_f32())
+      edge(n + j, j, j + 1, stock, select(area, 0.47 * area, stock == Member.Cable))
+    } else {
+      edge(j, j, j + 1, Member.Deck, width * (1.0 + 0.09 * Brain.output[2]))
+    }
+  }
+}
+
+// A failed span needs another load path, not a lighter copy. Bias a fresh
+// spatial network toward full triangles, a deep chord or a fan of stays.
+// Vary the depth independently of stock to get past a weak first bay.
+fn new_frame(id: i32) {
+  neural_child(id | 1)
+  let family = pick(4)
+  reinforce(0, family)
+  construct(0)
+  let depth = 0.74 + 1.02 * core_rand_f32()
+  let bays = clamp(Lab.bays[0], 10, 24)
+  for j in bays + 1..2 * bays + 1 {
+    let grade = (0.5 + Joints.x[j] / Lab.gap[0]) * Lab.rise[0]
+    Joints.y[j] = grade + (Joints.y[j] - grade) * depth
+  }
+  let gauge = 1.0 + 1.45 * core_rand_f32()
+  for j in 0..144 {
+    if Beams.kind[j] != Member.Empty {
+      resize_edge(j, gauge)
+    }
+  }
+}
+
+// When cuts fall below 0.1%, reserve the first 576 proposals for the
+// champion and the rest for a rival. Both still get a full whittle sweep.
+fn scout_start() -> i32 {
+  return 576
+}
+
+fn scouting() -> bool {
+  let crossed = Brain.verdict[0] == Drive.Across or Brain.verdict[0] == Drive.OverBudget
+  return crossed and Lab.rules[0] == Rules.Any and (Brain.rival_count[0] > 0 or Brain.gain[0] < 0.001)
+}
+
+// Stateless random access within a round. Dawn can return just the candidate
+// number and scores. Replaying this action yields the same rest graph in Wasm.
+pub action propose_graph(index: i32) {
+  let id = clamp(index, 0, 65535)
+  let sequence = wrapping_add(wrapping_mul(Brain.epoch[0], u32(65536)), u32(id))
+  Clock.rng_state[0] = hash_u32(wrapping_add(Brain.root[0], sequence))
+  let refit = Lab.origin[0] == Origin.Refit and Brain.epoch[0] == u32(0)
+  let parent = refit or Brain.verdict[0] != Drive.Rolling
+  let passed = Brain.verdict[0] == Drive.Across or Brain.verdict[0] == Drive.OverBudget
+  let revisit = select(0.34, 0.81, passed)
+  let restart = Brain.stalled[0] >= 3 and (id >= scout_start() or (id & 3) == 3)
+  let heavy = (Lab.mass[0] >= 4.0 or Lab.gap[0] >= 36.0) and (id & 7) == 7
+  if not passed and id > Brain.pieces[0] and (restart or heavy) {
+    new_frame(id)
+  } else if id >= scout_start() and scouting() {
+    let index = id - scout_start()
+    let size = Brain.rival_count[0]
+    if size > 0 and (index < size or core_rand_f32() < 0.91) {
+      restore_graph(true)
+      vary_graph(index, true)
+    } else {
+      // Fresh weights make the alternative independent of a just-promoted
+      // primary parent when regenerating the nominated graph.
+      neural_child(id | 1)
+      contour(true)
+    }
+  } else if refit and id == Brain.pieces[0] {
+    load_graph()
+  } else if parent and (id < Brain.pieces[0] or core_rand_f32() < revisit) {
+    load_graph()
+    vary_graph(id, false)
+  } else {
+    neural_child(id)
+    if parent and Lab.rules[0] == Rules.Any and core_rand_f32() < 0.57 {
+      contour(false)
+    } else {
+      construct(0)
+    }
+  }
+  rig_graph()
+}
+
+// Wasm records and unpacked GPU outcomes share a four-word layout.
+// Only confirm_graph can promote a nominee after a full Wasm retest.
+pub action record_graph(index: i32) {
+  let m = clamp(index, 0, 1919) * 4
+  let drive = Trial.drive[0]
+  let passed = drive == Drive.Across or drive == Drive.OverBudget
+  let score = rating(Trial.progress[0], Trial.cost[0], Lab.budget[0], Lab.gap[0], passed)
+  let pieces = clamp(wrapping_add(Trial.members[0], Trial.broken[0]), 0, 144)
+  let mut status = select(2, 3, drive == Drive.Stranded)
+  if passed {
+    status = select(4, 5, drive == Drive.OverBudget)
+  }
+  Brain.scores[m] = Trial.progress[0]
+  Brain.scores[m + 1] = Trial.cost[0]
+  Brain.scores[m + 2] = score
+  Brain.scores[m + 3] = f32(status + select(0, 8, Trial.route[0] != Route.Continuous) + 16 * pieces + 4096 * clamp(Trial.broken[0], 0, 144))
+}
+
+// Price is already exact in the proposal slab. Rehydrate wide batches
+// from the two words that can change in flight, using the shared rating.
+pub action score_outcomes(size: i32) {
+  for i in 0..clamp(size, 0, 1920) {
+    let m = i * 4
+    let passed = (i32(Brain.scores[m + 3]) & 7) >= 4
+    Brain.scores[m + 2] = rating(Brain.scores[m], Brain.scores[m + 1], Lab.budget[0], Lab.gap[0], passed)
+  }
+}
+
+// A physical over-cap crossing is a viable parent for whittling, but
+// cannot solve the challenge. The comparison is lexicographic: cross
+// first, then spend fewer dollars, then use fewer pieces. First wins ties.
+pub action rank_graphs(size: i32) {
+  let mut best = -1
+  let mut distance = Brain.distance[0]
+  let mut passed = Brain.verdict[0] == Drive.Across or Brain.verdict[0] == Drive.OverBudget
+  let mut price = Brain.price[0]
+  let mut count = Brain.pieces[0]
+  if Brain.verdict[0] == Drive.Rolling {
+    distance = -1.0
+  }
+  for i in 0..clamp(size, 0, 1920) {
+    let m = 4 * i
+    let flags = i32(Brain.scores[m + 3])
+    let drive = flags & 7
+    if drive < 2 or drive > 5 {
+      continue
+    }
+    let pass = drive >= 4
+    let pieces = (flags >> 4) & 255
+    let progress = Brain.scores[m]
+    let cost = Brain.scores[m + 1]
+    let cheaper = cost < price or (cost == price and pieces < count)
+    let beats = (pass and not passed) or (pass == passed and (progress > distance or (pass and progress == distance and cheaper)))
+    if beats {
+      best = i
+      distance = progress
+      price = cost
+      count = pieces
+      passed = pass
+    }
+  }
+  Brain.nominee[0] = clamp(best, -1, 1919)
+}
+
+// Call only with the re-simulated nominee. Re-price and compare its actual
+// Wasm verdict in case the GPU rounded a near-threshold fracture differently.
+pub action confirm_graph(size: i32) {
+  let id = Brain.nominee[0]
+  if id < 0 or Trial.drive[0] == Drive.Rolling or Trial.drive[0] == Drive.Falling {
+    return
+  }
+  record_graph(id)
+  rank_graphs(size)
+  if Brain.nominee[0] == id {
+    save_graph()
+    if id >= scout_start() and scouting() {
+      // A scout is now the champion. Start an unrelated branch next time.
+      clear_rival()
+    }
+    Brain.nominee[0] = -1
+  }
+}
+
+// The second parent can cost more than the champion. Only certified
+// physical crossings are eligible, even when the cap is still out of reach.
+pub action nominate_rival(size: i32) {
+  Brain.nominee[0] = -1
+  if not scouting() {
+    return
+  }
+  let mut best = Brain.rival_price[0]
+  for i in max(0, scout_start())..clamp(size, 0, 1920) {
+    let flags = i32(Brain.scores[4 * i + 3])
+    let price = Brain.scores[4 * i + 1]
+    if (flags & 7) >= 4 and (best == 0.0 or price < best) and price != Brain.price[0] {
+      best = price
+      Brain.nominee[0] = i
+    }
+  }
+  // Re-seed a second lineage that stalls. The primary graph is untouched.
+  if Brain.rival_price[0] > 0.0 and best > Brain.rival_price[0] * 0.999 {
+    Brain.nominee[0] = -1
+    clear_rival()
+  }
+}
+
+pub action store_rival() {
+  Brain.nominee[0] = -1
+  if Trial.drive[0] != Drive.Across and Trial.drive[0] != Drive.OverBudget {
+    return
+  }
+  Brain.rival_price[0] = Trial.cost[0]
+  Brain.rival_count[0] = wrapping_add(Trial.members[0], Trial.broken[0])
+  for i in 0..476 {
+    Brain.rival_elite[i] = Brain.genes[i]
+  }
+  for n in 0..65 {
+    Brain.rival_px[n] = Joints.rest_x[n]
+    Brain.rival_py[n] = Joints.rest_y[n]
+    Brain.rival_inverse[n] = Joints.inv_mass[n]
+  }
+  for i in 0..144 {
+    Brain.rival_from[i] = Beams.a[i]
+    Brain.rival_to[i] = Beams.b[i]
+    Brain.rival_material[i] = Beams.stock[i]
+    Brain.rival_area[i] = Beams.gauge[i]
+    Brain.rival_load[i] = Beams.peak[i]
+  }
+}
+
+pub action next_round() {
+  let passed = Brain.verdict[0] == Drive.Across or Brain.verdict[0] == Drive.OverBudget
+  let old = Brain.previous[0]
+  if passed and old > 0.0 {
+    Brain.gain[0] = (old - Brain.price[0]) / old
+  }
+  Brain.previous[0] = select(0.0, Brain.price[0], passed)
+  // Track a full percentage point of cumulative gain. Millimetres on the
+  // same failed approach should not postpone a new family indefinitely.
+  if passed or Brain.distance[0] >= Brain.frontier[0] + 0.01 {
+    Brain.frontier[0] = Brain.distance[0]
+    Brain.stalled[0] = 0
+  } else {
+    Brain.stalled[0] = min(Brain.stalled[0], 1000000) + 1
+  }
+  Brain.epoch[0] = wrapping_add(Brain.epoch[0], u32(1))
+}

@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#102332" />
+    <title>Reverse Bridge Builder · Architect Toolkit · made with Hull</title>
+    <meta
+      name="description"
+      content="Design a gorge that a neural bridge engineer can't cross. Up to 1,920 bridges simulate in parallel on WebGPU while Wasm certifies every winner. Built with Hull and @hull-lang/engine with zero hand-written WGSL."
+    />
+    <link rel="canonical" href="https://hull-lang.github.io/examples/reverse-bridge/" />
+    <link rel="icon" type="image/svg+xml" href="./bridge.svg" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Hull" />
+    <meta property="og:url" content="https://hull-lang.github.io/examples/reverse-bridge/" />
+    <meta property="og:title" content="Reverse Bridge Builder · Architect Toolkit" />
+    <meta
+      property="og:description"
+      content="Design a gorge a neural bridge engineer can't cross. 1,920 parallel WebGPU physics trials per batch, Wasm certification, 0 hand-written WGSL files."
+    />
+    <meta property="og:image" content="https://hull-lang.github.io/examples/assets/og-reverse-bridge.jpg" />
+    <meta property="og:image:type" content="image/jpeg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="A rover crossing a neural-designed timber truss bridge over an alpine gorge in Reverse Bridge Builder" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Reverse Bridge Builder · Architect Toolkit" />
+    <meta
+      name="twitter:description"
+      content="Design a gorge a neural bridge engineer can't cross. 1,920 parallel WebGPU physics trials per batch, Wasm certification, 0 hand-written WGSL files."
+    />
+    <meta name="twitter:image" content="https://hull-lang.github.io/examples/assets/og-reverse-bridge.jpg" />
+    <meta name="twitter:image:alt" content="A rover crossing a neural-designed timber truss bridge over an alpine gorge in Reverse Bridge Builder" />
+    <link rel="stylesheet" href="/src/host/hud.css" />
+  </head>
+  <body>
+    <canvas id="game-canvas" tabindex="0" aria-label="3D canyon. Drag to orbit, shift-drag to pan, scroll to zoom."></canvas>
+    <div id="loading" role="status"><img src="./bridge.svg" alt="" width="52" /><span>Preparing the gorge…</span></div>
+    <main id="hud" hidden>
+      <header class="brand glass">
+        <img src="./bridge.svg" alt="" width="40" height="40" />
+        <h1>Reverse Bridge<span>Builder</span></h1>
+      </header>
+
+      <section class="trial glass" aria-label="Crossing">
+        <div class="generation">
+          <small>Generation</small>
+          <strong id="generation">01</strong>
+        </div>
+        <div class="race">
+          <div class="line">
+            <span class="state"><i></i><span id="state">Testing</span></span>
+            <b class="mono" id="crossing">0%</b>
+          </div>
+          <div class="rail"><div id="progress"></div></div>
+          <div class="line stats"><span>Best crossing</span><b class="mono" id="best">0%</b></div>
+        </div>
+      </section>
+
+      <section class="brain glass" aria-label="Neural brain telemetry">
+        <div class="line">
+          <h2><svg viewBox="0 0 24 24"><path d="M5 7l6-3 8 4v8l-7 4-8-4zM5 7l7 6 7-5m-7 5v7m-1-16 1 9"/><circle cx="5" cy="7" r="2"/><circle cx="12" cy="13" r="2"/><circle cx="19" cy="8" r="2"/></svg>Neural brain</h2>
+          <span class="tag" id="batch-size">GPU</span>
+        </div>
+        <div class="plots">
+          <figure>
+            <svg id="weights" viewBox="0 0 166 100" stroke="none" aria-label="All 476 weights and biases of the live design"></svg>
+            <figcaption>476 weights</figcaption>
+          </figure>
+          <figure class="fitness">
+            <svg viewBox="0 0 122 42" preserveAspectRatio="none" aria-label="Population fitness over time">
+              <defs>
+                <linearGradient id="mint" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#58e4bf" stop-opacity=".42" />
+                  <stop offset="100%" stop-color="#58e4bf" stop-opacity=".02" />
+                </linearGradient>
+              </defs>
+              <path class="ticks" d="M0 7H122M0 21H122M0 35H122"/>
+              <path id="area" fill="url(#mint)" />
+              <path id="curve" />
+              <circle id="tip" r="2.5" cx="2" cy="40" />
+            </svg>
+            <figcaption class="line">Fitness <b class="mono" id="score">0.0</b></figcaption>
+          </figure>
+        </div>
+        <div id="population" role="img" aria-label="Live bridge followed by fifteen samples from the latest GPU batch"></div>
+        <div class="line stats swarm-stats">
+          <span>Tested <b id="tested" class="mono">0</b></span>
+          <span><b id="throughput" class="mono">0</b> bridges/s</span>
+        </div>
+        <div class="line stats load">
+          <span><b id="beams">0</b> beams <span class="cut" id="cut" hidden></span></span>
+          <span>Max stress <b class="mono" id="stress">0%</b></span>
+        </div>
+        <div class="spectrum"><i id="needle"></i></div>
+      </section>
+
+      <section class="terrain glass" aria-label="Design the canyon">
+        <div class="line">
+          <label class="preset">
+            <svg viewBox="0 0 24 24"><path d="M1 19 9 5l5 9 4-7 5 12ZM6 11l3 1 2-2"/></svg>
+            <span id="preset-title">Alpine Gorge</span>
+            <svg class="chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+            <select id="preset" aria-label="Terrain preset">
+              <option value="0">Alpine Gorge</option>
+              <option value="1">Asymmetric Drop</option>
+              <option value="2">Wide Canyon</option>
+              <option value="3">No-Pier Span</option>
+              <option value="4">Multi-Span Viaduct</option>
+              <option value="5">Mega Canyon</option>
+            </select>
+          </label>
+          <button id="fold" class="icon" aria-label="Toggle terrain controls" aria-expanded="true" aria-controls="settings">
+            <svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+        </div>
+        <div id="settings">
+          <label class="range">
+            <span>Gap width</span><input type="range" id="gap" min="16" max="72" value="26" step="1" />
+            <output for="gap" id="gap-value">26 m</output>
+          </label>
+          <label class="range">
+            <span>Right cliff</span><input type="range" id="rise" min="-5" max="5" value="1" step="0.5" />
+            <output for="rise" id="rise-value">+1 m</output>
+          </label>
+          <div class="cars" role="group" aria-label="Vehicle load">
+            <button id="scout" aria-pressed="true" aria-label="Scout Rover, 1.8 tonnes">
+              <svg viewBox="0 0 32 19"><path d="M3 13V8l4-1 3-5h10l4 5 5 2v4H3Zm6-6h15M15 2v5"/><circle cx="9" cy="14" r="3"/><circle cx="24" cy="14" r="3"/></svg>
+              <span>Scout<small>1.8 t</small></span>
+            </button>
+            <button id="heavy" aria-pressed="false" aria-label="Heavy Hauler, 4 tonnes">
+              <svg viewBox="0 0 32 19"><path d="M2 13V2h16v11H2Zm16 0V5h6l5 5v3H18ZM7 5v4m5-4v4"/><circle cx="8" cy="14" r="3"/><circle cx="25" cy="14" r="3"/></svg>
+              <span>Hauler<small>4.0 t</small></span>
+            </button>
+            <button id="dumper" aria-pressed="false" aria-label="Dumper, 8.5 tonnes">
+              <svg viewBox="0 0 32 19"><path d="M1 3h18v7H5Zm6 0 2 7m3-7 1 7m8 3V2h6l3 6v5H4m18-6h7"/><circle cx="7" cy="14" r="3"/><circle cx="14" cy="14" r="3"/><circle cx="25" cy="14" r="3"/></svg>
+              <span>Dumper<small>8.5 t</small></span>
+            </button>
+            <button id="titan" aria-pressed="false" aria-label="Titan, 16 tonnes">
+              <svg viewBox="0 0 32 19"><path d="m1 4 15-1 3-2h9M3 5l4 6h11l2-9m1 6h7l-2-6m0 6h4v5H6"/><circle cx="9" cy="13" r="4.6"/><circle cx="24" cy="13" r="4.6"/></svg>
+              <span>Titan<small>16.0 t</small></span>
+            </button>
+          </div>
+          <div class="support-tools">
+            <div class="support-modes" role="group" aria-label="Edit supports">
+              <button id="pins" aria-pressed="false" title="Edit cliff pins (P)">
+                <svg viewBox="0 0 24 24"><path d="m12 2 8.7 5v10L12 22l-8.7-5V7z"/><circle cx="12" cy="12" r="4"/></svg>
+                <span id="pin-label">Pins</span><b class="mono" id="pin-count">2/8</b>
+              </button>
+              <button id="pillars" aria-pressed="false" title="Edit river pillars (B)">
+                <svg viewBox="0 0 24 24"><path d="M2 3h20v4H2zM5 7l3 3-1 8h10l-1-8 3-3M3 21h18M12 10v5"/></svg>
+                <span id="pillar-label">Pillars</span><b class="mono" id="pillar-count">0/3</b>
+              </button>
+            </div>
+            <div class="line support-actions">
+              <button id="clear" title="Remove all pins and pillars"><svg viewBox="0 0 24 24"><path d="M9 3h6l1 3M3 6h18M6 6l1 15h10l1-15M10 10v7m4-7v7"/></svg>Clear</button>
+              <button id="restore" title="Restore supports from the last preset"><svg viewBox="0 0 24 24"><path d="M4 11a8 8 0 1 1 2 7M4 5v6h6"/></svg>Reset supports</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="palette glass" aria-label="Materials and budget">
+        <div class="line">
+          <h2>Materials</h2>
+          <span class="mono cost" id="cost"></span>
+          <button id="fold-materials" class="icon" aria-expanded="true" aria-label="Toggle materials and budget" aria-controls="materials">
+            <svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+        </div>
+        <div id="balance" role="meter" aria-label="Material cost" aria-valuemin="0"><i id="spent"></i></div>
+        <div id="materials">
+          <div class="line criteria">
+            <button id="strict" class="switch" role="switch" aria-checked="false" title="Strict · Intact road, no breaks, less than 5% sag, no jumps"><i></i>Strict</button>
+            <button id="golf" class="switch" role="switch" aria-checked="true" title="Keep optimizing after a successful crossing" aria-label="Keep optimizing after solving, Cost Golf"><i></i>Cost Golf</button>
+          </div>
+          <div class="goods" role="group" aria-label="Allowed materials">
+            <button id="timber" aria-pressed="true" title="Timber struts · $82 per metre at unit gauge">
+              <svg viewBox="0 0 36 26"><path d="m3 11 20-8 10 4-20 9zM3 11v8l10 5 20-9V7M13 16v8M7 15l3 1m7 2 12-5M11 10l9-4"/></svg>
+              Timber
+            </button>
+            <button id="steel" aria-pressed="true" title="Steel struts · $228 per metre at unit gauge">
+              <svg viewBox="0 0 36 26"><path d="M3 10 22 2h11v3l-5 2v6h5v3l-19 8H3v-3h4v-8H3zM3 10h11v3h-4v8h4v3m0-14 19-8M14 21l19-8m-19 0 14-6"/></svg>
+              Steel
+            </button>
+            <button id="cables" aria-pressed="true" aria-label="Cables and towers" title="Cables &amp; towers · $96 per metre at unit gauge, $500 per metre of tower">
+              <svg viewBox="0 0 36 26"><path d="M2 20h32M9 24V3m18 21V3M2 19 9 5c5 10 13 10 18 0l7 14M15 13v7m6-7v7"/></svg>
+              Cables
+            </button>
+          </div>
+          <div class="line money">
+            <button id="cap" class="switch" role="switch" aria-checked="false" title="Limit the engineer's construction budget">
+              <i></i>Budget cap
+            </button>
+            <div class="budget-step">
+              <button id="less" aria-label="Decrease budget by $1,000" aria-controls="budget" title="Decrease by $1k">−</button>
+              <output for="budget" class="mono" id="budget-value">Unlimited</output>
+              <button id="more" aria-label="Increase budget by $1,000" aria-controls="budget" title="Increase by $1k">+</button>
+            </div>
+          </div>
+          <input id="budget" type="range" aria-label="Budget cap in thousands of dollars" min="8" max="200" step="1" value="30" />
+        </div>
+      </section>
+
+      <div class="tools glass" aria-label="Simulation controls">
+        <button id="pause" title="Pause (Space)" aria-label="Pause" class="primary icon">
+          <svg viewBox="0 0 24 24"><path id="play-icon" d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>
+        </button>
+        <div id="speed" class="mono" role="group" aria-label="Simulation speed">
+          <button id="speed-1" title="Real time (1)" aria-pressed="true">1×</button>
+          <button id="speed-2" title="Double speed (2)" aria-pressed="false">2×</button>
+          <button id="speed-4" title="Four times speed (3)" aria-pressed="false">4×</button>
+          <button id="speed-8" title="Eight times speed (4)" aria-pressed="false">8×</button>
+          <button id="speed-16" title="Sixteen times speed (5)" aria-pressed="false">16×</button>
+        </div>
+        <span class="divider"></span>
+        <button id="mutate" aria-label="Mutate" title="Mutate the current network (M)">
+          <svg viewBox="0 0 24 24"><path d="M3 5h2c7 0 7 14 14 14h2m-4-4 4 4-4 4M3 19h2c2 0 4-2 5-4m4-6c1-2 3-4 5-4h2m-4-4 4 4-4 4"/></svg><span>Mutate</span>
+        </button>
+        <button id="retrain" aria-label="Retrain" title="Start a fresh population (T)">
+          <svg viewBox="0 0 24 24"><path d="M3 11a9 9 0 0 1 16-5l2 3M21 3v6h-6m6 4A9 9 0 0 1 5 18l-2-3m6 0H3v6"/></svg><span>Retrain</span>
+        </button>
+        <span class="divider"></span>
+        <button id="reset" class="icon" aria-label="Reset" title="Reset canyon and network (R)">
+          <svg viewBox="0 0 24 24"><path d="M4 11a8 8 0 1 1 2 7M4 5v6h6M12 8v5l3 2"/></svg>
+        </button>
+      </div>
+
+      <div class="utilities glass">
+        <button id="home" class="icon" title="Recenter camera (C)" aria-label="Recenter camera">
+          <svg viewBox="0 0 24 24"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/><circle cx="12" cy="12" r="4"/></svg>
+        </button>
+        <button id="sound" class="icon" title="Sound" aria-label="Sound" aria-pressed="false">
+          <svg viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3z"/><path id="sound-icon" d="m16 9 6 6m-6 0 6-6"/></svg>
+        </button>
+        <button id="help" class="icon" aria-label="How to play" title="How to play (?)">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 4.7 2.5c-1 .6-1.7 1-1.7 2.4M12 17h.01"/></svg>
+        </button>
+      </div>
+
+      <div id="hint" class="hint glass">Make the crossing harder. How many generations can you hold?</div>
+      <div id="success" class="glass" hidden>
+        <div><strong id="verdict" aria-live="polite">Bridge holds</strong><span id="result"></span></div>
+        <button id="replay">Replay</button>
+        <button id="next" class="primary">Next gorge</button>
+      </div>
+    </main>
+
+    <dialog id="guide" class="glass">
+      <form method="dialog">
+        <div class="line"><h2>Can you stump the engineer?</h2><button class="icon" aria-label="Close">×</button></div>
+        <p>Design the gap. The neural engineer seeds bridges and edits them piece by piece. The GPU tests up to 1,920 at once. The price tracks the best certified design. Replay shows that exact bridge.</p>
+        <p>Try Alpine Gorge with only Timber and an $11k cap. Watch the rover jump missing panels or launch off breakaway planks. Flip Strict on to see what an intact road costs.</p>
+        <dl>
+          <dt>View</dt><dd>Drag to orbit. Shift-drag or right-drag to pan. Scroll or pinch to zoom. Press C to recenter and H to hide or show the HUD.</dd>
+          <dt>Strict</dt><dd>Strict starts off. Land upright with every axle on the far bank. Jumps and broken beams are fair game. Turn Strict on to require a continuous road, zero breaks, under 5% sag and no jumps.</dd>
+          <dt>Cost Golf</dt><dd>Keep optimizing after the first win. The swarm tests removing every piece, then tries pairs, thinner beams and new connections. Mint lines mark removed members. Turn Cost Golf off to hold the next successful crossing.</dd>
+          <dt>Milestones</dt><dd>Watch pieces and materials change. Smaller edits reach the stage after 4% savings or 8 points of crossing progress. The first affordable win always appears immediately.</dd>
+          <dt>Speed</dt><dd>Press 1, 2, 3, 4 or 5 for 1×, 2×, 4×, 8× or 16×. Speed controls playback. Space pauses playback and search.</dd>
+          <dt>Materials</dt><dd>Toggle Timber, Steel or Cables. Timber is cheap and light. Steel resists buckling. The Cables tool allows towers and tension-only stays. Road panels can be omitted unless Strict is on.</dd>
+          <dt>Budget</dt><dd>Drag the slider or switch on the cap. Use − and + to adjust by $1k. Red means over budget. A crossing only counts if the build fits the cap. Pins and concrete piers are free. Hover over the total for the exact price.</dd>
+          <dt>Pins</dt><dd>Press P, then tap the marked cliff rails. Place four pins per side above or below the road. High pins can take cable stays.</dd>
+          <dt>Load</dt><dd>Pick a vehicle from the 1.8 t Scout to the 16 t Titan. The Dumper shares its weight across three axles. Heavy loads need steel, stays or shorter spans.</dd>
+          <dt>Pillars</dt><dd>Press B, then tap below the deck to place up to three river piers. Drag sideways to move a pier or vertically to set its cap height. The cap catches sagging decks. A truck that hits the shaft loses traction.</dd>
+          <dt>Supports</dt><dd>Drag to move. Tap in the matching tool, right-click or hover and press Delete to remove. Clear removes all supports. Reset supports restores the last preset’s layout. Escape leaves the tool.</dd>
+          <dt>Stress</dt><dd>Blue steel turns green under load, amber near its limit and red at yield. A red flash marks a fracture.</dd>
+          <dt>Brain</dt><dd>Tested counts completed GPU trials. The rate includes search and readback. Gold marks the live truck. Other bars sample the latest batch. Green means a win, amber means over budget and red means a failure. The line tracks champion fitness.</dd>
+          <dt>Training</dt><dd>M mutates the network. T retrains on this terrain. R restores the original gorge.</dd>
+        </dl>
+        <button class="primary">Back to the gorge</button>
+      </form>
+    </dialog>
+    <script type="module" src="/src/host/main.ts"></script>
+  </body>
+</html>
