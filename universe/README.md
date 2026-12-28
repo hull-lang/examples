@@ -1,6 +1,6 @@
 # Universe
 
-[Launch Universe](https://hull-lang.github.io/examples/universe/) · [Ice ridges](https://hull-lang.github.io/examples/universe/?w=a5881Oo) · [Lava fields](https://hull-lang.github.io/examples/universe/?w=aJ881Mk) · [Pulsar](https://hull-lang.github.io/examples/universe/?w=co481MI)
+[Launch Universe](https://hull-lang.github.io/examples/universe/) · [Ice ridges](https://hull-lang.github.io/examples/universe/?w=a5881NE) · [Lava fields](https://hull-lang.github.io/examples/universe/?w=aJ881OI) · [Pulsar](https://hull-lang.github.io/examples/universe/?w=co481H8)
 
 ![Lava rivers wind through dark mountains beneath a blue-white star and sweeping planetary rings](public/og.png)
 
@@ -70,17 +70,17 @@ Map previews render stars in true spectral color and show each planet’s name a
 
 | Destination | Link |
 | --- | --- |
-| Ringed giant | `?w=aZ881Kg` |
-| Zaimalon II bay | `?w=S8M_1FHoJ5c` |
-| Pulsar | `?w=co481MI` |
-| Spore front | `?w=anY81KI` |
-| Dust wall | `?w=SqjD1FHoJyE` |
-| Rain over open water | `?w=S1481FHoJ6k` |
-| Karst spires in rain | `?w=aLE81Gc` |
-| O-class photosphere | `?w=Mns-QhjMJCXMr8DfP6A` |
-| Hot giant | `?w=Stw91FHoJ2s` |
+| Ringed giant | `?w=aZ881PM` |
+| Zaimalon II bay | `?w=S8M_1FHoJ5Y` |
+| Pulsar | `?w=co481H8` |
+| Spore front | `?w=anY81G8` |
+| Dust wall | `?w=SqjD1FHoJ6o` |
+| Rain over open water | `?w=S1481FHoJ6o` |
+| Karst spires in rain | `?w=aLE81Ow` |
+| O-class photosphere | `?w=Mns-QhjMJCXMr8DfP20` |
+| Hot giant | `?w=Stw91FHoJ8A` |
 
-A `?w=` link encodes the sector and destination losslessly (for example, `?w=YZ881KA` starts at a rocky moon, `?w=c5881PI` visits the blue companion, and `?w=co481MI` visits a pulsar). Legacy `#sector=x,y,z&planet=n` hashes also resolve. Each link starts the same approach with a fresh clock.
+A `?w=` link encodes the sector and destination losslessly (for example, `?w=YZ881Hs` starts at a rocky moon, `?w=c5881Ek` visits the blue companion, and `?w=co481H8` visits a pulsar). Click **Share** to generate a `?w=` link that also preserves your exact location, camera angle, and time of day.
 
 ## Run locally
 
