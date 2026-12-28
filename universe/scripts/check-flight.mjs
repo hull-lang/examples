@@ -1,5 +1,6 @@
 // Exercise the real Wasm entry, generated table accessors and cockpit controls in Node.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
 import { loadEngine } from "./load-engine.mjs";
 import { checkCruise } from "./check-cruise.mjs";
@@ -151,6 +152,16 @@ for (const bad of ["?w=", "?w=bad", "?w=AAAAAAA", "?w=AAAA!", "#sector=0,0,0&pla
 // Flip one char in a valid token to verify checksum rejection.
 const validOrigin = encodeAddress(0, 0, 0, 0);
 assert.equal(readAddress(validOrigin.slice(0, -1) + (validOrigin.endsWith("A") ? "B" : "A")), undefined);
+// Every documented ?w= bookmark in both READMEs must decode cleanly.
+for (const doc of [new URL("../README.md", import.meta.url), new URL("../../README.md", import.meta.url)]) {
+  const text = readFileSync(doc, "utf8");
+  const matches = [...text.matchAll(/\?w=([A-Za-z0-9_-]+)/g)];
+  assert(matches.length > 0, "Expected ?w= bookmarks in " + doc.pathname);
+  for (const [, tok] of matches) {
+    const parsed = readPoseAddress("?w=" + tok);
+    assert(parsed, `Invalid README ?w= bookmark in ${doc.pathname}: ?w=${tok}`);
+  }
+}
 
 // Every bit of every signed sector lane must affect the generated worlds.
 const systems = new Set();
