@@ -1,0 +1,482 @@
+use "./stars"
+
+// Stateless O(1) astrophysical cosmos: Voronoi/Zel'dovich cosmic web,
+// 128^3 galaxy cells (Hernquist bulge, Freeman/Miyamoto-Nagai flared disk,
+// Lin-Shu logarithmic spiral arms, central bars, starburst rings, ellipticals,
+// Plummer halo globular clusters, OB star nurseries) and class-coupled
+// inhomogeneous Poisson star thinning. 100% i32-wrap safe across 2^96 sectors.
+
+pub @shared fn galaxy_cell(s: i32) -> i32 {
+  return wrapping_add(s, 64) >> 7
+}
+
+pub @shared fn galaxy_local(s: i32, cell: i32) -> f32 {
+  return f32(wrapping_sub(s, cell << 7))
+}
+
+pub @shared fn galaxy_seed(gx: i32, gy: i32, gz: i32) -> u32 {
+  return sector_key(gx & 33554431, gy & 33554431, gz & 33554431, 41893)
+}
+
+// Fast 8-neighbor shifted 3D Voronoi on 4x4x4 galaxy super-cells.
+// Returns filament/cluster density in [0, 1] (mode 0 = web, mode 1 = cluster node).
+pub @shared fn cosmic_web(gx: i32, gy: i32, gz: i32, mode: u32) -> f32 {
+  let sx = f32(gx & 3) * 0.25 + 0.125
+  let sy = f32(gy & 3) * 0.25 + 0.125
+  let sz = f32(gz & 3) * 0.25 + 0.125
+  let bx = (gx >> 2) - select(0, 1, sx < 0.5)
+  let by = (gy >> 2) - select(0, 1, sy < 0.5)
+  let bz = (gz >> 2) - select(0, 1, sz < 0.5)
+  let fx = sx + select(0.0, 1.0, sx < 0.5)
+  let fy = sy + select(0.0, 1.0, sy < 0.5)
+  let fz = sz + select(0.0, 1.0, sz < 0.5)
+  let mut f1 = 9.0
+  let mut f2 = 9.0
+  let mut f3 = 9.0
+  for k in 0..8 {
+    let ox = k & 1
+    let oy = (k >> 1) & 1
+    let oz = (k >> 2) & 1
+    let wx = wrapping_add(bx, ox) & 8388607
+    let wy = wrapping_add(by, oy) & 8388607
+    let wz = wrapping_add(bz, oz) & 8388607
+    let key = sector_key(wx, wy, wz, 73129)
+    let dx = f32(ox) + 0.16 + 0.68 * rand_key(key, 1) - fx
+    let dy = f32(oy) + 0.16 + 0.68 * rand_key(key, 2) - fy
+    let dz = f32(oz) + 0.16 + 0.68 * rand_key(key, 3) - fz
+    let d2 = dx * dx + dy * dy + dz * dz
+    if d2 < f1 {
+      f3 = f2
+      f2 = f1
+      f1 = d2
+    } else if d2 < f2 {
+      f3 = f2
+      f2 = d2
+    } else if d2 < f3 {
+      f3 = d2
+    }
+  }
+  let d1 = sqrt(f1)
+  let d2 = sqrt(f2)
+  let d3 = sqrt(f3)
+  let cluster = 1.0 - smoothstep(0.04, 0.36, d3 - d1)
+  if mode == 1 {
+    return cluster
+  }
+  let filament = 1.0 - smoothstep(0.01, 0.23, d2 - d1)
+  return clamp(max(filament * 0.92, cluster), 0.0, 1.0)
+}
+
+pub @shared fn galaxy_exists(gx: i32, gy: i32, gz: i32) -> bool {
+  if (gx & 33554431) == 0 and (gy & 33554431) == 0 and (gz & 33554431) == 0 {
+    return true
+  }
+  let seed = galaxy_seed(gx, gy, gz)
+  let web = cosmic_web(gx, gy, gz, 0)
+  return rand_key(seed, 1) < mix(0.008, 0.46, web * web * web)
+}
+
+// 0=Grand Spiral, 1=Barred Spiral, 2=Elliptical, 3=Ring, 4=Flocculent, 5=Irregular
+pub @shared fn galaxy_kind(gx: i32, gy: i32, gz: i32) -> u32 {
+  if (gx & 33554431) == 0 and (gy & 33554431) == 0 and (gz & 33554431) == 0 {
+    return 1
+  }
+  let seed = galaxy_seed(gx, gy, gz)
+  let node = cosmic_web(gx, gy, gz, 1)
+  let u = rand_key(seed, 2)
+  if u < 0.08 + 0.34 * node {
+    return 2
+  }
+  let v = rand_key(seed, 17)
+  if v < 0.34 {
+    return 0
+  }
+  if v < 0.58 {
+    return 1
+  }
+  if v < 0.76 {
+    return 4
+  }
+  if v < 0.88 {
+    return 3
+  }
+  return 5
+}
+
+pub @shared fn galaxy_center(gx: i32, gy: i32, gz: i32, axis: u32) -> f32 {
+  if (gx & 33554431) == 0 and (gy & 33554431) == 0 and (gz & 33554431) == 0 {
+    // Placed so Meridian (0,0,0) lies exactly on the tilted midplane (ly == 0).
+    if axis == 0 {
+      return -20.0
+    }
+    if axis == 1 {
+      return 6.4167
+    }
+    return 14.0
+  }
+  let seed = galaxy_seed(gx, gy, gz)
+  return (rand_key(seed, 3 + axis) - 0.5) * 24.0
+}
+
+pub @shared fn galaxy_radius(gx: i32, gy: i32, gz: i32) -> f32 {
+  if (gx & 33554431) == 0 and (gy & 33554431) == 0 and (gz & 33554431) == 0 {
+    return 46.0
+  }
+  let seed = galaxy_seed(gx, gy, gz)
+  let kind = galaxy_kind(gx, gy, gz)
+  let base = mix(28.0, 47.0, rand_key(seed, 6))
+  if kind == 5 {
+    return base * 0.58
+  }
+  if kind == 2 {
+    return base * 1.05
+  }
+  return base
+}
+
+pub @shared fn galaxy_pole(seed: u32, home: bool, axis: u32) -> f32 {
+  let px = select((rand_key(seed, 7) - 0.5) * 1.8, 0.14, home)
+  let py = select((rand_key(seed, 8) - 0.5) * 1.8, 0.96, home)
+  let pz = select((rand_key(seed, 9) - 0.5) * 1.8, -0.24, home)
+  let inv = 1.0 / max(0.0001, sqrt(px * px + py * py + pz * pz))
+  if axis == 0 {
+    return px * inv
+  }
+  if axis == 1 {
+    return py * inv
+  }
+  return pz * inv
+}
+
+// Evaluate analytic galaxy fields at continuous local offset (ox, oy, oz) in [-64..64]
+// inside galaxy cell (gx, gy, gz).
+// channel: 0=total density, 1=young blue pop (arms/ring/OB), 2=old gold pop (bulge/bar/globulars), 3=dust absorption
+pub @shared fn cosmos_eval(gx: i32, gy: i32, gz: i32, ox: f32, oy: f32, oz: f32, channel: u32) -> f32 {
+  if not galaxy_exists(gx, gy, gz) {
+    return 0.0
+  }
+  let edge = max(abs(ox), max(abs(oy), abs(oz))) / 64.0
+  let env = 1.0 - smoothstep(0.82, 0.99, edge)
+  if env <= 0.0 {
+    return 0.0
+  }
+  let home = (gx & 33554431) == 0 and (gy & 33554431) == 0 and (gz & 33554431) == 0
+  let seed = galaxy_seed(gx, gy, gz)
+  let kind = galaxy_kind(gx, gy, gz)
+  let r_gal = galaxy_radius(gx, gy, gz)
+  let px = ox - galaxy_center(gx, gy, gz, 0)
+  let py = oy - galaxy_center(gx, gy, gz, 1)
+  let pz = oz - galaxy_center(gx, gy, gz, 2)
+  // Orthonormal tilted galaxy frame (ux, uy=pole, uz)
+  let ny_x = galaxy_pole(seed, home, 0)
+  let ny_y = galaxy_pole(seed, home, 1)
+  let ny_z = galaxy_pole(seed, home, 2)
+  let rx = select(0.0, 1.0, abs(ny_y) > 0.92)
+  let ry = select(1.0, 0.0, abs(ny_y) > 0.92)
+  let rz = 0.0
+  let tx = ry * ny_z - rz * ny_y
+  let ty = rz * ny_x - rx * ny_z
+  let tz = rx * ny_y - ry * ny_x
+  let tinv = 1.0 / max(0.0001, sqrt(tx * tx + ty * ty + tz * tz))
+  let ux_x = tx * tinv
+  let ux_y = ty * tinv
+  let ux_z = tz * tinv
+  let uz_x = ny_y * ux_z - ny_z * ux_y
+  let uz_y = ny_z * ux_x - ny_x * ux_z
+  let uz_z = ny_x * ux_y - ny_y * ux_x
+
+  let lx = px * ux_x + py * ux_y + pz * ux_z
+  let ly = px * ny_x + py * ny_y + pz * ny_z
+  let lz = px * uz_x + py * uz_y + pz * uz_z
+  let rad = sqrt(lx * lx + lz * lz)
+  let r3 = sqrt(rad * rad + ly * ly)
+  let rn = rad / max(1.0, r_gal)
+
+  // Hernquist bulge (ellipticals are wide triaxial spheroids).
+  let a_b = r_gal * select(0.17, 0.34, kind == 2)
+  let e_z = select(1.0, 1.0 + 0.55 * rand_key(seed, 10), kind == 2)
+  let r_bulge = sqrt(lx * lx + lz * lz + (ly * e_z) * (ly * e_z))
+  let denom = 1.0 + r_bulge / max(1.0, a_b)
+  let bulge = 1.0 / (denom * denom * denom)
+
+  // Flared exponential disk.
+  let hz = r_gal * (0.068 + 0.065 * min(1.2, rn))
+  let vert = exp(-abs(ly) / max(1.2, hz))
+  let disk = exp(-rn * 1.45) * vert * (1.0 - smoothstep(0.92, 1.22, rn))
+
+  let mut arm = 0.0
+  let mut bar = 0.0
+  let mut young = 0.0
+  let mut old = bulge * select(1.18, 1.45, kind == 2)
+
+  if kind == 0 or kind == 1 or kind == 4 {
+    let theta = atan2(lz, lx)
+    let m = if kind == 1 {
+      2.0
+    } else if kind == 4 {
+      3.0 + f32(seed & 1) * 2.0
+    } else {
+      2.0 + f32(seed & 1) * 2.0
+    }
+    let pitch = select(2.6 + 1.5 * rand_key(seed, 11), 3.1, home)
+    let phase0 = select(rand_key(seed, 12) * 6.2831853, 1.18, home)
+    let spur = 0.42 * sin(lx * 0.21 + lz * 0.17 + phase0) + 0.24 * cos(lx * 0.37 - lz * 0.29)
+    let wind = m * theta - pitch * log(1.0 + rad / (0.14 * r_gal)) + phase0 + spur
+    let main_arm = pow(max(0.0001, 0.5 + 0.5 * cos(wind)), select(2.2, 1.7, kind == 4))
+    let sub_c = max(0.0, 0.5 + 0.5 * cos(wind * 2.0 + 1.1))
+    let sub_arm = sub_c * sub_c * sub_c * 0.42
+    arm = max(main_arm, sub_arm) * smoothstep(0.08, 0.26, rn)
+    if kind == 1 {
+      let ba = select(rand_key(seed, 13) * 3.14159265, 0.35, home)
+      let cb = cos(ba)
+      let sb = sin(ba)
+      let bx = lx * cb + lz * sb
+      let bz = -lx * sb + lz * cb
+      let rx_b = 0.30 * r_gal
+      let rz_b = 0.085 * r_gal
+      bar = exp(-(bx * bx / (rx_b * rx_b) + bz * bz / (rz_b * rz_b))) * exp(-abs(ly) / max(1.0, hz * 1.45))
+      old += 0.92 * bar
+    }
+    young = disk * (0.08 + 1.65 * arm)
+    old += disk * 0.26 * exp(-rn * 1.2)
+  } else if kind == 3 {
+    // Starburst Ring Galaxy (Hoag's Object / Cartwheel).
+    let dr = (rn - 0.64) / 0.11
+    let ring = exp(-(dr * dr)) * vert
+    let ripple = 0.72 + 0.28 * sin(atan2(lz, lx) * 5.0 + rand_key(seed, 11) * 6.2831853)
+    arm = ring * ripple
+    young = 1.45 * arm
+  } else if kind == 5 {
+    // Dwarf Irregular / Magellanic cloud: 5 clumpy star-forming knots.
+    let mut clumps = 0.0
+    for k in 0..5 {
+      let cx = (rand_key(seed, 30 + u32(k) * 3) - 0.5) * r_gal * 0.95
+      let cy = (rand_key(seed, 31 + u32(k) * 3) - 0.5) * r_gal * 0.42
+      let cz = (rand_key(seed, 32 + u32(k) * 3) - 0.5) * r_gal * 0.95
+      let d2 = (lx - cx) * (lx - cx) + (ly - cy) * (ly - cy) + (lz - cz) * (lz - cz)
+      let sig = r_gal * (0.22 + 0.16 * rand_key(seed, 50 + u32(k)))
+      clumps += exp(-d2 / (sig * sig))
+    }
+    young = min(1.2, clumps * 0.62)
+    old = bulge * 0.45 + young * 0.28
+  }
+
+  // Plummer halo globular clusters (kept strictly in channel 4 for pinpoint star swarms, never diffuse gas).
+  let mut glob = 0.0
+  let gc_count = select(5, 8, kind == 2 or home)
+  for k in 0..8 {
+    if k < gc_count {
+      let a_gc = rand_key(seed, 60 + u32(k) * 4) * 6.2831853
+      let r_gc = r_gal * (0.32 + 0.54 * rand_key(seed, 61 + u32(k) * 4))
+      let s_y = select(-1.0, 1.0, (k & 1) == 0)
+      let y_gc = s_y * r_gal * (0.18 + 0.34 * rand_key(seed, 62 + u32(k) * 4))
+      let gx_k = select(cos(a_gc) * r_gc, 29.0, home and k == 0)
+      let gy_k = select(y_gc, 16.0, home and k == 0)
+      let gz_k = select(sin(a_gc) * r_gc, -9.0, home and k == 0)
+      let d2 = (lx - gx_k) * (lx - gx_k) + (ly - gy_k) * (ly - gy_k) + (lz - gz_k) * (lz - gz_k)
+      let core = 1.0 + d2 / 7.84
+      glob += 1.0 / (core * core * sqrt(core))
+    }
+  }
+  let glob_d = min(1.4, glob * 1.35)
+  if channel == 4 {
+    return clamp(env * glob_d, 0.0, 1.0)
+  }
+
+  // Compact blue OB star nurseries embedded along disk arms (spiral/barred/ring).
+  let mut ob = 0.0
+  if kind != 2 {
+    for k in 0..4 {
+      let a_ob = rand_key(seed, 100 + u32(k) * 3) * 6.2831853
+      let r_ob = r_gal * (0.36 + 0.42 * rand_key(seed, 101 + u32(k) * 3))
+      let ox_k = select(cos(a_ob) * r_ob, 16.0, home and k == 0)
+      let oz_k = select(sin(a_ob) * r_ob, -25.0, home and k == 0)
+      let d2 = (lx - ox_k) * (lx - ox_k) + ly * ly * 2.2 + (lz - oz_k) * (lz - oz_k)
+      ob += exp(-d2 / 14.5)
+    }
+    young += min(1.2, ob * 1.15)
+  }
+
+  let halo = 0.045 * exp(-r3 / (0.65 * r_gal))
+  if channel == 1 {
+    return clamp(env * young, 0.0, 1.0)
+  }
+  if channel == 2 {
+    return clamp(env * old, 0.0, 1.0)
+  }
+  if channel == 3 {
+    // Dark midplane dust lanes hug the inner concave edge of spiral arms.
+    let dust_v = exp(-abs(ly) / max(0.5, hz * 0.45))
+    return clamp(env * dust_v * disk * (0.28 + 0.72 * arm) * select(1.0, 0.0, kind == 2), 0.0, 1.0)
+  }
+  return clamp(env * (old + young + halo), 0.0, 1.0)
+}
+
+// Class-coupled inhomogeneous Poisson star thinning in [0, 1.8].
+// Single-pass fused galaxy evaluation (5x fewer trig/Voronoi/cluster loops than multi-channel calls).
+pub @shared fn cosmos_star_weight(sx: i32, sy: i32, sz: i32, star: u32) -> f32 {
+  if sx == 0 and sy == 0 and sz == 0 {
+    return 1.35
+  }
+  let gx = galaxy_cell(sx)
+  let gy = galaxy_cell(sy)
+  let gz = galaxy_cell(sz)
+  let u = rand_key(star, 23)
+  if not galaxy_exists(gx, gy, gz) {
+    return select(0.0, 0.55, u < 0.003)
+  }
+  let ox = galaxy_local(sx, gx)
+  let oy = galaxy_local(sy, gy)
+  let oz = galaxy_local(sz, gz)
+  let edge = max(abs(ox), max(abs(oy), abs(oz))) / 64.0
+  let env = 1.0 - smoothstep(0.82, 0.99, edge)
+  if env <= 0.0 {
+    return select(0.0, 0.55, u < 0.003)
+  }
+  let home = (gx & 33554431) == 0 and (gy & 33554431) == 0 and (gz & 33554431) == 0
+  let seed = galaxy_seed(gx, gy, gz)
+  let kind = galaxy_kind(gx, gy, gz)
+  let r_gal = galaxy_radius(gx, gy, gz)
+  let px = ox - galaxy_center(gx, gy, gz, 0)
+  let py = oy - galaxy_center(gx, gy, gz, 1)
+  let pz = oz - galaxy_center(gx, gy, gz, 2)
+  let ny_x = galaxy_pole(seed, home, 0)
+  let ny_y = galaxy_pole(seed, home, 1)
+  let ny_z = galaxy_pole(seed, home, 2)
+  let rx = select(0.0, 1.0, abs(ny_y) > 0.92)
+  let ry = select(1.0, 0.0, abs(ny_y) > 0.92)
+  let tx = ry * ny_z
+  let ty = -rx * ny_z
+  let tz = rx * ny_y - ry * ny_x
+  let tinv = 1.0 / max(0.0001, sqrt(tx * tx + ty * ty + tz * tz))
+  let ux_x = tx * tinv
+  let ux_y = ty * tinv
+  let ux_z = tz * tinv
+  let uz_x = ny_y * ux_z - ny_z * ux_y
+  let uz_y = ny_z * ux_x - ny_x * ux_z
+  let uz_z = ny_x * ux_y - ny_y * ux_x
+  let lx = px * ux_x + py * ux_y + pz * ux_z
+  let ly = px * ny_x + py * ny_y + pz * ny_z
+  let lz = px * uz_x + py * uz_y + pz * uz_z
+  let rad = sqrt(lx * lx + lz * lz)
+  let r3 = sqrt(rad * rad + ly * ly)
+  let rn = rad / max(1.0, r_gal)
+  let a_b = r_gal * select(0.17, 0.34, kind == 2)
+  let e_z = select(1.0, 1.0 + 0.55 * rand_key(seed, 10), kind == 2)
+  let r_bulge = sqrt(lx * lx + lz * lz + (ly * e_z) * (ly * e_z))
+  let denom = 1.0 + r_bulge / max(1.0, a_b)
+  let bulge = 1.0 / (denom * denom * denom)
+  let hz = r_gal * (0.068 + 0.065 * min(1.2, rn))
+  let vert = exp(-abs(ly) / max(1.2, hz))
+  let disk = exp(-rn * 1.45) * vert * (1.0 - smoothstep(0.92, 1.22, rn))
+  let mut young_r = 0.0
+  let mut old_r = bulge * select(1.18, 1.45, kind == 2)
+  if kind == 0 or kind == 1 or kind == 4 {
+    let theta = atan2(lz, lx)
+    let m = if kind == 1 {
+      2.0
+    } else if kind == 4 {
+      3.0 + f32(seed & 1) * 2.0
+    } else {
+      2.0 + f32(seed & 1) * 2.0
+    }
+    let pitch = select(2.6 + 1.5 * rand_key(seed, 11), 3.1, home)
+    let phase0 = select(rand_key(seed, 12) * 6.2831853, 1.18, home)
+    let spur = 0.42 * sin(lx * 0.21 + lz * 0.17 + phase0) + 0.24 * cos(lx * 0.37 - lz * 0.29)
+    let wind = m * theta - pitch * log(1.0 + rad / (0.14 * r_gal)) + phase0 + spur
+    let main_arm = pow(max(0.0001, 0.5 + 0.5 * cos(wind)), select(2.2, 1.7, kind == 4))
+    let sub_c = max(0.0, 0.5 + 0.5 * cos(wind * 2.0 + 1.1))
+    let arm = max(main_arm, sub_c * sub_c * sub_c * 0.42) * smoothstep(0.08, 0.26, rn)
+    if kind == 1 {
+      let ba = select(rand_key(seed, 13) * 3.14159265, 0.35, home)
+      let cb = cos(ba)
+      let sb = sin(ba)
+      let bx = lx * cb + lz * sb
+      let bz = -lx * sb + lz * cb
+      let rx_b = 0.30 * r_gal
+      let rz_b = 0.085 * r_gal
+      old_r += 0.92 * exp(-(bx * bx / (rx_b * rx_b) + bz * bz / (rz_b * rz_b))) * exp(-abs(ly) / max(1.0, hz * 1.45))
+    }
+    young_r = disk * (0.08 + 1.65 * arm)
+    old_r += disk * 0.26 * exp(-rn * 1.2)
+  } else if kind == 3 {
+    let dr = (rn - 0.64) / 0.11
+    let ripple = 0.72 + 0.28 * sin(atan2(lz, lx) * 5.0 + rand_key(seed, 11) * 6.2831853)
+    young_r = 1.45 * exp(-(dr * dr)) * vert * ripple
+  } else if kind == 5 {
+    let mut clumps = 0.0
+    for k in 0..5 {
+      let cx = (rand_key(seed, 30 + u32(k) * 3) - 0.5) * r_gal * 0.95
+      let cy = (rand_key(seed, 31 + u32(k) * 3) - 0.5) * r_gal * 0.42
+      let cz = (rand_key(seed, 32 + u32(k) * 3) - 0.5) * r_gal * 0.95
+      let d2 = (lx - cx) * (lx - cx) + (ly - cy) * (ly - cy) + (lz - cz) * (lz - cz)
+      let sig = r_gal * (0.22 + 0.16 * rand_key(seed, 50 + u32(k)))
+      clumps += exp(-d2 / (sig * sig))
+    }
+    young_r = min(1.2, clumps * 0.62)
+    old_r = bulge * 0.45 + young_r * 0.28
+  }
+  let mut glob = 0.0
+  let gc_count = select(5, 8, kind == 2 or home)
+  for k in 0..8 {
+    if k < gc_count {
+      let a_gc = rand_key(seed, 60 + u32(k) * 4) * 6.2831853
+      let r_gc = r_gal * (0.32 + 0.54 * rand_key(seed, 61 + u32(k) * 4))
+      let s_y = select(-1.0, 1.0, (k & 1) == 0)
+      let y_gc = s_y * r_gal * (0.18 + 0.34 * rand_key(seed, 62 + u32(k) * 4))
+      let gx_k = select(cos(a_gc) * r_gc, 29.0, home and k == 0)
+      let gy_k = select(y_gc, 16.0, home and k == 0)
+      let gz_k = select(sin(a_gc) * r_gc, -9.0, home and k == 0)
+      let d2 = (lx - gx_k) * (lx - gx_k) + (ly - gy_k) * (ly - gy_k) + (lz - gz_k) * (lz - gz_k)
+      let core = 1.0 + d2 / 7.84
+      glob += 1.0 / (core * core * sqrt(core))
+    }
+  }
+  let glob_c = clamp(env * min(1.4, glob * 1.35), 0.0, 1.0)
+  if kind != 2 {
+    let mut ob = 0.0
+    for k in 0..4 {
+      let a_ob = rand_key(seed, 100 + u32(k) * 3) * 6.2831853
+      let r_ob = r_gal * (0.36 + 0.42 * rand_key(seed, 101 + u32(k) * 3))
+      let ox_k = select(cos(a_ob) * r_ob, 16.0, home and k == 0)
+      let oz_k = select(sin(a_ob) * r_ob, -25.0, home and k == 0)
+      let d2 = (lx - ox_k) * (lx - ox_k) + ly * ly * 2.2 + (lz - oz_k) * (lz - oz_k)
+      ob += exp(-d2 / 14.5)
+    }
+    young_r += min(1.2, ob * 1.15)
+  }
+  let halo = 0.045 * exp(-r3 / (0.65 * r_gal))
+  let rho = clamp(env * (old_r + young_r + halo), 0.0, 1.0)
+  let young = clamp(env * young_r, 0.0, 1.0)
+  let old = clamp(clamp(env * old_r, 0.0, 1.0) + glob_c, 0.0, 1.0)
+  let tot = clamp(rho + glob_c, 0.0, 1.0)
+  let cls = star_class(star)
+  let bias = if cls == 5 or cls == 6 {
+    0.05 + 1.45 * young
+  } else if cls == 3 or cls == 4 {
+    0.18 + 0.98 * young + 0.34 * old
+  } else if cls == 0 {
+    0.24 + 0.62 * tot
+  } else {
+    0.20 + 1.25 * old + 0.42 * young
+  }
+  let p = clamp(0.003 + tot * bias * 0.92, 0.003, 1.0)
+  if u >= p {
+    return 0.0
+  }
+  return 0.55 + 0.85 * tot + 0.45 * max(young, old)
+}
+
+// Local galactic metallicity in [0, 1]: metal-rich in spiral arms & inner disk,
+// metal-poor in outer halo & intergalactic voids.
+pub @shared fn cosmos_metallicity(sx: i32, sy: i32, sz: i32) -> f32 {
+  let gx = galaxy_cell(sx)
+  let gy = galaxy_cell(sy)
+  let gz = galaxy_cell(sz)
+  let ox = galaxy_local(sx, gx)
+  let oy = galaxy_local(sy, gy)
+  let oz = galaxy_local(sz, gz)
+  let young = cosmos_eval(gx, gy, gz, ox, oy, oz, 1)
+  let old = cosmos_eval(gx, gy, gz, ox, oy, oz, 2)
+  return clamp(0.14 + 0.64 * young + 0.48 * old, 0.06, 1.0)
+}

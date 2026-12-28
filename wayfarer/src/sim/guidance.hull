@@ -1,0 +1,397 @@
+use "./transit"
+use "./pilot_nn"
+
+pub action take_control() effects pure {
+  if Helm.drive <= 0.0 {
+    Helm.tour = 0
+    Helm.mode = Motion.Manual
+    Flight.free_cam = 1
+    Helm.elapsed = 0.0
+  }
+}
+
+// One set of selectable rows for the overlay, pointer and keyboard.
+pub fn system_pips() -> u32 {
+  let p = clamp(Flight.home, 0, 26)
+  if MapState.open == 1 or Flight.photo != 0 or Helm.drive > 0.0 or (p < 24 and Flight.height <= 35.0) {
+    return 0
+  }
+  let mut mask = u32(0)
+  for j in 0..27 {
+    let moon = j >= 8 and j < 24
+    if j == p or Bodies.radius[j] <= 0.0 or (moon and (p >= 24 or (p & 7) != (j & 7))) {
+      continue
+    }
+    mask = mask | (u32(1) << u32(j))
+  }
+  return mask & 0x07ffffff
+}
+
+pub action lock_body(slot: i32) effects pure {
+  if slot == -1 {
+    release_sight()
+    return
+  }
+  if slot < 0 or slot > 26 or Helm.drive > 0.0 or (system_pips() & (u32(1) << u32(slot))) == 0 {
+    return
+  }
+  take_control()
+  Helm.pan = 0.0
+  Helm.tilt = 0.0
+  Flight.sight = Sight.Pinned
+  track_body(slot)
+}
+
+pub action cycle_in_system_lock() effects pure {
+  let mask = system_pips()
+  if mask == 0 or Helm.drive > 0.0 {
+    return
+  }
+  let p = clamp(Flight.home, 0, 26)
+  let r = Bodies.radius[p] + Flight.height
+  let start = select(Flight.lock_slot, -1, Flight.lock_slot == 27)
+  for i in 1..28 {
+    let j = clamp((start + i) % 27, 0, 26)
+    if (mask & (u32(1) << u32(j))) == 0 {
+      continue
+    }
+    let x = Bodies.pos[j].x - Bodies.pos[p].x - Flight.normal.x * r
+    let y = Bodies.pos[j].y - Bodies.pos[p].y - Flight.normal.y * r
+    let z = Bodies.pos[j].z - Bodies.pos[p].z - Flight.normal.z * r
+    let depth = x * Flight.forward.x + y * Flight.forward.y + z * Flight.forward.z
+    let right = x * Flight.right.x + y * Flight.right.y + z * Flight.right.z
+    let up = x * Flight.up.x + y * Flight.up.y + z * Flight.up.z
+    if depth > 0.0 and abs(right) * Flight.focal <= depth * Flight.aspect and abs(up) * Flight.focal <= depth {
+      lock_body(j)
+      return
+    }
+  }
+}
+
+pub action toggle_tour() effects pure {
+  if Helm.tour == 1 {
+    Helm.tour = 0
+    take_control()
+    return
+  }
+  Helm.tour = 1
+  MapState.open = 0
+  if Helm.drive > 0.0 or Helm.mode == Motion.Transfer {
+    return
+  }
+  Flight.target_id = Flight.home
+  if Helm.mode == Motion.Manual or Helm.mode == Motion.Skim or Helm.mode == Motion.Dive {
+    begin_leg()
+    if Flight.home >= 24 {
+      Helm.mode = Motion.Climb
+    } else if Flight.height >= 45.0 {
+      Helm.mode = Motion.Orbit
+    } else if Helm.mode != Motion.Skim and Flight.height > 2.0 {
+      // The giant deck is already a guided skim at 12 km. A tour
+      // starting there must include the same first leg as a coast.
+      Helm.mode = Motion.Climb
+    } else {
+      Helm.mode = Motion.Skim
+    }
+  }
+}
+
+pub action dive_ocean() effects pure {
+  let p = clamp(Flight.home, 0, 26)
+  if Helm.drive > 0.0 or Bodies.ocean_flag[p] < 0.5 or Bodies.lava_flag[p] > 0.5 {
+    return
+  }
+  Helm.tour = 0
+  MapState.open = 0
+  begin_leg()
+  if Flight.submerged > 0.5 {
+    Helm.mode = Motion.Skim
+  } else {
+    Helm.mode = Motion.Dive
+  }
+}
+
+pub action orbit_land() effects pure {
+  if Helm.drive > 0.0 or Helm.mode == Motion.Transfer {
+    return
+  }
+  if Flight.target_id == Flight.home and (Helm.mode == Motion.Climb or Helm.mode == Motion.Descent) {
+    return
+  }
+  Helm.tour = 0
+  MapState.open = 0
+  begin_leg()
+  if Flight.target_id != Flight.home {
+    Helm.mode = Motion.Transfer
+    Helm.departure = Flight.home
+    let i = clamp(Flight.home, 0, 26)
+    let j = clamp(Flight.target_id, 0, 26)
+    let dx = Bodies.pos[j].x - Bodies.pos[i].x
+    let dy = Bodies.pos[j].y - Bodies.pos[i].y
+    let dz = Bodies.pos[j].z - Bodies.pos[i].z
+    Helm.transfer_s = 4.5 + 1.25 * smoothstep(15000.0, 500000.0, sqrt(dx * dx + dy * dy + dz * dz))
+    let r = max(1.0, Bodies.radius[clamp(Flight.home, 0, 26)]) + Flight.height
+    Helm.origin.x = Flight.normal.x * r
+    Helm.origin.y = Flight.normal.y * r
+    Helm.origin.z = Flight.normal.z * r
+  } else if Flight.home >= 24 {
+    let r = Bodies.radius[clamp(Flight.home, 24, 26)]
+    Helm.mode = if Flight.height > r * 0.6 {
+      Motion.Descent
+    } else {
+      Motion.Climb
+    }
+  } else if Flight.height >= 45.0 {
+    Helm.mode = Motion.Descent
+  } else {
+    Helm.mode = Motion.Climb
+  }
+}
+
+// Sample one response time ahead. Following only the point directly
+// below leaves the ship hundreds of metres high on a steep downslope.
+fn skim_floor(p: i32, r: f32, lead: f32) -> f32 {
+  let track = max(0.0, ground_ahead(p, lead / r))
+  let obstacle = max(ground_ahead(p, 0.0), ground_ahead(p, 0.22 / r))
+  return max(track, obstacle + 0.12 - skim_height(p))
+}
+
+fn skim(dt: f32) effects pure {
+  let p = clamp(Flight.home, 0, 26)
+  let r = Bodies.radius[p] + Flight.height
+  let follow = 1.0 - exp(-dt * 2.0)
+  pilot_tick(dt)
+  let speed = skim_speed(p) * (1.0 + 0.36 * Pilot.command[3])
+  Flight.speed += (speed - Flight.speed) * follow
+  travel(Flight.speed * dt / r)
+  let floor_h = if p >= 24 {
+    0.0
+  } else {
+    skim_floor(p, r, Flight.speed / 2.0)
+  }
+  Flight.height += (skim_height(p) + floor_h - Flight.height) * follow
+  let giant = Bodies.climate[p] == 7
+  let gust = if giant {
+    sin(Flight.time * 1.11) * 0.011 + 0.004 * sin(Flight.time * 2.76)
+  } else {
+    0.0
+  }
+  // The pilot can alter heading, never the collision envelope. Allow
+  // a smooth breach from a dive without jumping to the skim altitude.
+  if p < 24 and not giant {
+    let safety = mix(0.018, 0.12, smoothstep(0.0, 0.12, Flight.height))
+    Flight.height = max(Flight.height, ground_ahead(p, 0.0) + safety)
+  }
+  pilot_attitude(dt, skim_pitch(p) + gust, follow)
+  if Helm.tour == 1 and Helm.elapsed >= 7.0 {
+    begin_leg()
+    Helm.mode = Motion.Climb
+  }
+}
+
+fn dive_leg(dt: f32) effects pure {
+  let p = clamp(Flight.home, 0, 26)
+  let r = max(1.0, Bodies.radius[p] + Flight.height)
+  let follow = 1.0 - exp(-dt * 2.2)
+  // Ease from the crossing speed to a reef exploration pace. Manual
+  // thrust can still reach the full 65 m/s underwater envelope.
+  let surface = Flight.height - Flight.wave_h
+  let glide = mix(0.0042, 0.083, smoothstep(0.009, 0.051, surface))
+  pilot_tick(dt)
+  let cruise = glide * (1.0 + 0.48 * Flight.submerged * Pilot.command[3])
+  Flight.speed += (cruise - Flight.speed) * follow
+  travel(Flight.speed * dt / r)
+  let seabed = max(Flight.seabed, ground_ahead(p, 0.8 * Flight.speed / r))
+  // Follow the seabed with 41 m of clearance in deep water.
+  let below = min(seabed + 0.041, -0.022)
+  let target_h = mix(below, seabed + 0.12, smoothstep(-0.052, -0.012, seabed))
+  // Ease the initial plunge and slow the crossing itself. At the
+  // waterline even a 30 Hz display sees several steps through the swell.
+  let approach = 1.0 + smoothstep(0.002, 0.024, surface)
+  // Limit the crossing to 30 m/s regardless of reef depth. Otherwise
+  // a deep shelf pulls the whole lens through the wave in one frame.
+  let crossing = min(0.17, 0.03 / (2.2 * max(0.001, -target_h)))
+  let rate = mix(crossing, approach, smoothstep(0.002, 0.028, abs(surface)))
+  Flight.height += (target_h - Flight.height) * follow * rate * smoothstep(0.0, 0.24, Helm.elapsed)
+  let target_pitch = if Flight.submerged > 0.5 {
+    0.18
+  } else {
+    -0.28
+  }
+  Flight.height = max(Flight.height, ground_ahead(p, 0.0) + 0.018)
+  pilot_attitude(dt, target_pitch, follow)
+}
+
+fn change_altitude(dt: f32, ascending: bool) effects pure {
+  let i = clamp(Flight.home, 0, 26)
+  let r = Bodies.radius[i]
+  if i >= 24 {
+    Helm.elapsed += dt
+    let u = smoothstep(0.0, 6.0, Helm.elapsed)
+    let finish = if ascending {
+      r * 1.15
+    } else {
+      skim_height(i)
+    }
+    let start = Flight.height
+    Flight.height = mix(Helm.start_h, finish, u)
+    let across = skim_speed(i) * (if ascending {
+        1.0 - u
+    } else {
+        u
+    })
+    travel(dt * across / (r + Flight.height))
+    let radial = (Flight.height - start) / max(0.0001, dt)
+    Flight.speed = sqrt(across * across + radial * radial)
+    Flight.pitch = mix(Helm.start_pitch, if ascending {
+        -1.46
+    } else {
+        skim_pitch(i)
+    }, u)
+    Flight.roll *= exp(-dt * 6.0)
+    if u >= 1.0 {
+      Flight.roll = 0.0
+      begin_leg()
+      Helm.mode = if ascending {
+        Motion.Orbit
+      } else {
+        Motion.Skim
+      }
+    }
+    return
+  }
+  let prev = Helm.elapsed / 13.0
+  let before = if ascending {
+    prev
+  } else {
+    1.0 - prev
+  }
+  let air = smoothstep(0.04, 0.26, before) * (1.0 - smoothstep(0.51, 0.67, before))
+  let sweep_rate = 1.15 + 2.2 * air
+  let interval = dt / sweep_rate
+  Helm.elapsed += interval
+  let u = min(1.0, Helm.elapsed / 13.0)
+  let s = if ascending {
+    u
+  } else {
+    1.0 - u
+  }
+  let giant = Bodies.climate[i] == 7
+  let arc = if giant {
+    0.61
+  } else {
+    0.36
+  }
+  let sweep = smoothstep(0.45, 1.0, s) - smoothstep(0.45, 1.0, before)
+  let forward = if ascending {
+    smoothstep(0.015, 0.25, max(0.0, Flight.altitude))
+  } else {
+    1.0
+  }
+  let surf = if Bodies.climate[i] == 7 {
+    1.0 - smoothstep(0.0, 0.39, s)
+  } else {
+    0.0
+  }
+  let da = arc * sweep + mix(interval * 0.12, dt * skim_speed(i), surf) * forward / r
+  travel(da)
+  let turn_angle = if giant {
+    0.65
+  } else {
+    0.14
+  }
+  heading(turn_angle * (smoothstep(0.75, 1.0, s) - smoothstep(0.75, 1.0, before)))
+  let start = Flight.height
+  let climb_pitch = -0.04 + 0.14 * smoothstep(0.0, 0.24, s) + (orbit_pitch(i) - 0.1) * smoothstep(0.26, 0.9, s) - 0.043 * surf
+  let curve = pow(fade(s), 4.2)
+  if Flight.height < 14.0 {
+    let ahead = skim_floor(i, r + Flight.height, 0.12 / (sweep_rate * 2.4))
+    Helm.ground_h += (ahead - Helm.ground_h) * (1.0 - exp(-dt * 2.4))
+  }
+  if ascending {
+    let takeoff = smoothstep(0.0, 1.4, Helm.elapsed)
+    let lift = max(0.0, Helm.ground_h + skim_height(i) - Helm.start_h)
+    let orbit_height = if giant {
+      3.72
+    } else {
+      2.3
+    }
+    Flight.height = mix(Helm.start_h + lift * takeoff, orbit_height * r, curve)
+  } else {
+    let base = mix(skim_height(i), Helm.start_h, curve)
+    Flight.height = base + Helm.ground_h * (1.0 - smoothstep(3.0, 12.0, base))
+  }
+  let turn = smoothstep(0.0, 0.18, u)
+  let mut pitch = climb_pitch
+  if not ascending {
+    let descent = max(0.0, Helm.start_h - skim_height(i)) * curve
+    // Track the coast 2.2 km beyond touchdown. Include the remaining
+    // horizontal travel so the bay stays in view through cloud base.
+    let ahead = 2.2 + 0.12 * (13.0 - Helm.elapsed)
+    let angle = if giant {
+      descent / (descent + clamp(0.066 * r, 9.0, 42.0))
+    } else {
+      atan2(descent, ahead) / 1.57079633
+    }
+    let look = mix(angle, 1.0, smoothstep(0.68, 1.0, s))
+    pitch = mix(skim_pitch(i), orbit_pitch(i), look)
+  }
+  Flight.pitch = mix(Helm.start_pitch, pitch, turn)
+  Flight.roll *= exp(-dt * 6.0)
+  let across = da * (r + Flight.height)
+  let vertical = Flight.height - start
+  Flight.speed = sqrt(vertical * vertical + across * across) / max(0.0001, dt)
+  if u >= 1.0 {
+    Flight.roll = 0.0
+    begin_leg()
+    Helm.mode = if ascending {
+      Motion.Orbit
+    } else {
+      Motion.Skim
+    }
+  }
+}
+
+fn guide(dt: f32) effects pure {
+  if Helm.mode != Motion.Climb and Helm.mode != Motion.Descent {
+    Helm.elapsed += dt
+  }
+  let charging = Helm.drive > 0.0
+  if Helm.drive >= 2.15 or (charging and Helm.dest_exact == 1) {
+    hyperdrive(dt)
+    return
+  }
+  match Helm.mode {
+    Motion.Skim => {
+      skim(dt)
+    }
+    Motion.Manual => {
+      manual(dt)
+    }
+    Motion.Climb => {
+      change_altitude(dt, true)
+    }
+    Motion.Orbit => {
+      let rate = 0.024 * smoothstep(0.0, 1.0, Helm.elapsed)
+      travel(-rate * dt)
+      Flight.speed = rate * (Bodies.radius[clamp(Flight.home, 0, 26)] + Flight.height)
+      Flight.pitch += (orbit_pitch(Flight.home) - Flight.pitch) * (1.0 - exp(-dt * 1.4))
+      Flight.roll *= exp(-dt * 5.0)
+      if Helm.tour == 1 and Helm.elapsed >= 5.5 {
+        jump()
+      }
+    }
+    Motion.Descent => {
+      change_altitude(dt, false)
+    }
+    Motion.Transfer => {
+      transfer(dt)
+    }
+    Motion.Dive => {
+      dive_leg(dt)
+    }
+  }
+  if charging {
+    hyperdrive(dt)
+  }
+}

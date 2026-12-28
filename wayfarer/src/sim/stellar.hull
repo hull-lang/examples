@@ -1,0 +1,164 @@
+use "./astrophysics"
+
+// Single stars and Roche binaries. See stars.hull for spectral classes.
+hull System[1] {
+  sx: i32
+  sy: i32
+  sz: i32
+  star: u32
+  chart: u32
+  spectral: u32
+  spectral2: u32
+  star_count: i32
+  luminosity: f32
+  habitability: f32
+  orbit_clear: f32
+  orbit_scale: f32
+  spectrum: Vec3
+  power: f32
+  power2: f32
+  light: Vec3
+  light2: Vec3
+  sun2_pos: Vec3
+  sun2_epoch: Vec3
+  sun2_motion: f32
+  // Distances to L1 in units of binary separation. The two lobes give
+  // the axial radius, displacement and fractional atmospheric fill.
+  l1: f32
+  lobe_a: Vec3
+  lobe_b: Vec3
+  planet_count: i32
+}
+
+// A complete 2.15 R parking orbit must fit outside the other star's
+// 1.32 R thermal shell and the 0.12 R transfer braking band, either way.
+fn star_spacing(a: f32, b: f32) -> f32 {
+  return 2.15 * max(a, b) + 1.44 * min(a, b)
+}
+
+// The compact objects keep their gravity despite a much smaller radius.
+fn stellar_mass(cls: u32, radius: f32) -> f32 {
+  if cls == 9 {
+    return 1.43
+  }
+  if cls == 8 {
+    return 0.71
+  }
+  return 0.45 + radius * 0.000325
+}
+
+fn system_mass(star: u32, origin: bool) -> f32 {
+  let cls = star_class(star)
+  let mut mass = stellar_mass(cls, star_radius_km(cls))
+  if binary_system(star, origin) {
+    let second = select(star_class(hash_u32(star ^ 99173)), u32(5), origin)
+    mass += stellar_mass(second, star_radius_km(second))
+  }
+  return mass * 1.98847e30
+}
+
+// Fluid Roche limit for ice or a disrupted stony moon. Both distances
+// are physical km. Use periastron for the smallest Hill sphere.
+fn roche_km(key: u32, kg: f32) -> f32 {
+  let rubble = select(2850.0, 1000.0, biome(key) == 7)
+  return 0.00244 * pow(kg / (4.1887902 * rubble), 0.33333333)
+}
+
+fn hill_km(kg: f32, stellar_kg: f32, au: f32, ecc: f32) -> f32 {
+  return 149597870.7 * au * (1.0 - ecc) * pow(kg / (3.0 * stellar_kg), 0.33333333)
+}
+
+fn orbit_eccentricity(key: u32, origin: bool) -> f32 {
+  return select(0.006 + 0.039 * rand_key(key, 140), 0.0, origin)
+}
+
+// An early satellite must actually cross the disruption radius. Migrating
+// ice cores excite eccentricities more efficiently than rocky primaries.
+// The two surviving moons occupy separate, low-eccentricity orbits.
+fn ring_source(key: u32, temp: f32, km: f32, hill: f32, roche: f32, origin: bool) -> bool {
+  let giant = biome(key) == 7
+  if hill <= 12.0 * roche or (giant and temp >= 170.0) {
+    return false
+  }
+  if origin {
+    return giant or biome(key) == 0
+  }
+  let axis = 3.55 + 0.91 * rand_key(key, 141)
+  let e = 0.53 * pow(rand_key(key, 142), select(11.8, 1.44, giant))
+  return km * axis * (1.0 - e) < roche
+}
+
+// Solve the rotating two-body potential on each side of a star. Work
+// in units of pair mass and separation. Twenty subdivisions give better
+// than one part per million without shipping a root finder to the GPU.
+fn equipotential(m: f32, target: f32, direction: f32, start: f32, limit: f32) -> f32 {
+  let mut lo = start
+  let mut hi = limit
+  for i in 0..24 {
+    let r = (lo + hi) * 0.5
+    let other = sqrt(1.0 + r * r - 2.0 * r * direction)
+    let arm = r * direction - (1.0 - m)
+    let potential = m / r + (1.0 - m) / other + 0.5 * arm * arm
+    if potential > target {
+      lo = r
+    } else {
+      hi = r
+    }
+  }
+  return (lo + hi) * 0.5
+}
+
+fn binary_shape(primary: f32, secondary: f32, separation: f32) effects pure {
+  let a = stellar_mass(System.spectral, primary)
+  let b = stellar_mass(System.spectral2, secondary)
+  let mu = b / (a + b)
+  let mut left = 0.0
+  let mut right = 1.0
+  for i in 0..20 {
+    let s = (left + right) * 0.5
+    let force = mu / ((1.0 - s) * (1.0 - s)) - (1.0 - mu) / (s * s) + s - mu
+    if force < 0.0 {
+      left = s
+    } else {
+      right = s
+    }
+  }
+  let saddle = (left + right) * 0.5
+  System.l1 = saddle
+  let critical = (1.0 - mu) / saddle + mu / (1.0 - saddle) + 0.5 * (saddle - mu) * (saddle - mu)
+  for i in 0..2 {
+    let m = if i == 0 {
+      1.0 - mu
+    } else {
+      mu
+    }
+    let limit = if i == 0 {
+      saddle
+    } else {
+      1.0 - saddle
+    }
+    let r = (if i == 0 {
+        primary
+    } else {
+        secondary
+    }) / separation
+    let pole = equipotential(m, critical, 0.0, 0.0, limit)
+    let target = m / r + (1.0 - m) / sqrt(1.0 + r * r) + 0.5 * (1.0 - m) * (1.0 - m)
+    let floor_r = min(limit, r * 0.85)
+    let nose = equipotential(m, max(target, critical), 1.0, floor_r, limit)
+    let tail = equipotential(m, max(target, critical), -1.0, floor_r, limit)
+    // The corona, up to 1.3 R, can overflow before the photosphere.
+    let stretch = (nose + tail) * 0.5 / r
+    let offset = (nose - tail) * 0.5 / r
+    let fill = 1.3 * r / pole
+    if i == 0 {
+      System.lobe_a.x = stretch
+      System.lobe_a.y = offset
+      System.lobe_a.z = fill
+    } else {
+      System.lobe_b.x = stretch
+      System.lobe_b.y = offset
+      System.lobe_b.z = fill
+    }
+  }
+}

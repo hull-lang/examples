@@ -1,0 +1,353 @@
+use "./flight"
+
+// The cloud shell, falling drops and rain curtains share a vertical datum.
+pub @shared fn cloud_base_km() -> f32 {
+  return 3.8
+}
+
+@shared
+fn rain_ceiling(h: f32) -> f32 {
+  let base = cloud_base_km()
+  let fade = 1.0 - smoothstep(base - 0.6, base + 0.15, h)
+  return fade * (1.0 - smoothstep(base - 0.15, base, h))
+}
+
+// With little condensate, only a fraction of pressure cells can support
+// a rain bank. Favour equatorial convergence and cold polar reservoirs.
+// Sine latitude measures surface area, so scale the belts by wet cover.
+pub @shared fn moist_front(front: f32, cover: f32, sin_lat: f32) -> f32 {
+  if cover <= 0.0 {
+    return 0.0
+  }
+  if cover >= 0.42 {
+    return front
+  }
+  let lat = abs(sin_lat)
+  let belt = max(lat, 1.0 - 2.0 * lat)
+  let moisture = smoothstep(1.0 - 1.35 * cover, 1.0 - 0.35 * cover, belt)
+  return front * mix(moisture, 1.0, smoothstep(0.2, 0.42, cover))
+}
+
+// Only the core of a pressure cell precipitates. Its cloud extends beyond
+// the rain, including the slanted paths of drops at the cell boundary.
+pub @shared fn rain_front(front: f32) -> f32 {
+  return smoothstep(0.76, 0.96, front)
+}
+
+// The 24³ window has a full cell of padding outside the visible sphere.
+// A row represents the same signed sector on CPU, GPU and the chart.
+@ephemeral hull Stars[13824] {
+  x: [13824]f32
+  y: [13824]f32
+  z: [13824]f32
+  mag: [13824]f32
+}
+
+// Weather (0), marine snow (4) and impact spray (5) are stored in
+// planet coordinates, ice (1) in the ring plane, warp ribbons (2) in view.
+gpu hull Particles[131072] {
+  x: [131072]f32
+  y: [131072]f32
+  z: [131072]f32
+  vx: [131072]f32
+  vy: [131072]f32
+  vz: [131072]f32
+  gain: [131072]f32
+  width: [131072]f32
+  tail: [131072]f32
+  tint: [131072]f32
+  mode: [131072]u32
+}
+
+pub @compute(64) fn chart_stars(i: u32, stars: mut Stars, system: System) {
+  let dx = i32(i % 24) - 12
+  let dy = i32((i / 24) % 24) - 12
+  let dz = i32(i / 576) - 12
+  let sx = wrapping_add(system.sx, dx)
+  let sy = wrapping_add(system.sy, dy)
+  let sz = wrapping_add(system.sz, dz)
+  let star = star_seed(sx, sy, sz)
+  stars.x[i] = f32(dx) + star_offset(star, 0)
+  stars.y[i] = f32(dy) + star_offset(star, 1)
+  stars.z[i] = f32(dz) + star_offset(star, 2)
+  // Integer class + packed galactic arm presence (>=0.5) & intrinsic emission.
+  let cls = star_class(star)
+  let emission = min(0.93, 0.17 + 0.000036 * star_radius_km(cls) + 0.12 * rand_key(star, 14))
+  let cw = cosmos_star_weight(sx, sy, sz, star)
+  let arm_bit = if cw > 0.0 {
+    0.5
+  } else {
+    0.0
+  }
+  stars.mag[i] = f32(cls) + arm_bit + emission * 0.48
+}
+
+pub @tune(workgroup: [32, 64, 128, 256], items: [1, 2, 4], vec: [1]) @compute(64) fn drift(i: u32, p: mut Particles, f: Flight, b: Bodies) {
+  let j = clamp(f.home, 0, 26)
+  let k = i * 8
+  let a = rand_f32(k)
+  let h = rand_f32(k + 1)
+  let r = rand_f32(k + 2)
+  let w = rand_f32(k + 3)
+  // Emit the per-ribbon tint before divergent work. This also keeps
+  // Metal's loop-invariant math identical across tuned item counts.
+  let dye = rand_f32(k + 4)
+  p.tint[i] = dye
+  let drive = max(f.warp, 0.72 * f.supercruise)
+  let ribbons = f.warp > 0.01 or f.supercruise > 0.1
+  let tau = 6.2831853
+  let gate = rand_f32(k + 5)
+  let spark = w * w * w * w
+  let ignition = (82.0 + floor(gate * 2376.0)) / 4096.0
+  let warp_mix = smoothstep(ignition, ignition + 0.2890625, drive)
+  // A sparse first layer spans all three depth shells. More ribbons
+  // join as their individual ignition thresholds are crossed.
+  let dust = 1.0 - smoothstep(0.0, 0.09, fract(gate * 16.0))
+  let strength = max(dust, warp_mix * 2.0 - 1.0)
+  let space = smoothstep(28.0, 91.0, f.height)
+  let mut x = 0.0
+  let mut y = 0.0
+  let mut z = 0.0
+  let mut vx = 0.0
+  let mut vy = 0.0
+  let mut vz = 0.0
+  let mut glow = 0.0
+  let mut width = 0.0
+  let mut tail = 0.0
+  let mut mode: u32 = 255
+  let wet = f.water_depth > 0.0
+  let wx = b.weather_kind[j]
+  let rain = wx == 1 or wx == 6
+  let storm = wx > 0 and f.height < select(14.0, cloud_base_km() + 0.09, rain) and not wet
+  if ribbons and strength > 0.0 {
+    // Scale the common clock by this ribbon's speed. The high 24 bits
+    // of the wrapping product form an exactly representable fraction.
+    let rate = 532 + u32(r * 656.0)
+    let ticks = wrapping_add(wrapping_mul(f.warp_phase, rate), 128) >> 8
+    let u = fract(f32(ticks) / 16777216.0 + h)
+    let live = smoothstep(0.0, 0.15, u) * (1.0 - smoothstep(0.87, 1.0, u))
+    let angle = a * tau
+    // Three populations occupy distinct depth shells. Nearby stars
+    // sweep out faster while the distant population traces the throat.
+    let layer = 0.42 + 0.43 * floor(gate * 3.0)
+    let d = (0.24 + r * 1.73) * layer
+    x = cos(angle) * d
+    y = sin(angle) * d
+    z = 0.18 + (10.4 - layer * 4.16) * (1.0 - u) * (1.0 - u)
+    let beam = spark * spark * spark
+    let flare = beam * beam * beam * beam
+    let size = min(1.0, f.view_h / 900.0)
+    let exposure = size * (0.0006 + 0.011 * beam + 0.23 * flare * flare)
+    glow = strength * live * exposure * 0.81
+    width = 0.48 + 0.45 * spark + 0.29 * r * r
+    tail = drive * (0.009 + 0.046 * beam + 0.154 * flare) * (0.41 + 0.66 * u) * layer
+    mode = 2
+  } else if space > 0.0 and b.density[j] > 0.0 and f.orbit_lod < 1.0 {
+    let q = mix(b.inner[j], b.outer[j], r)
+    let angle = a * tau + f.time * 0.025 / (q * sqrt(q))
+    x = cos(angle) * q
+    y = (h - 0.5) * (0.008 + 0.018 * spark)
+    z = sin(angle) * q
+    width = 0.47 + 0.83 * spark
+    glow = space * (0.022 + 0.18 * spark) * b.density[j]
+    mode = 1
+  } else if i >= 5832 and i < 7880 and f.splash > 0.001 {
+    // Ballistic drops and entrained bubbles spread from the crossing.
+    // Their age, velocity and origin are independent of the current eye.
+    let t = f.time - f.impact_time - 0.071 * gate
+    let bubble = dye > 0.39
+    let age = max(0.0, t)
+    let inv = 1.0 / max(0.01, b.radius[j])
+    let ux = f.impact.x * inv
+    let uy = f.impact.y * inv
+    let uz = f.impact.z * inv
+    let qx = a - 0.5
+    let qy = h - 0.5
+    let qz = r - 0.5
+    let along = ux * qx + uy * qy + uz * qz
+    let rise = if bubble {
+      -0.011 * w + 0.026 * age
+    } else {
+      0.003 + 0.008 * w - 0.0005 * b.gravity[j] * age
+    }
+    let radial = rise - 0.024 * along
+    vx = 0.024 * qx + radial * ux + f.wake.x * (0.6 + 0.48 * a)
+    vy = 0.024 * qy + radial * uy + f.wake.y * (0.6 + 0.48 * a)
+    vz = 0.024 * qz + radial * uz + f.wake.z * (0.6 + 0.48 * a)
+    x = f.impact.x + (qx - along * ux) * 0.006 + vx * age
+    y = f.impact.y + (qy - along * uy) * 0.006 + vy * age
+    z = f.impact.z + (qz - along * uz) * 0.006 + vz * age
+    let depth = b.radius[j] + f.wave_h - sqrt(x * x + y * y + z * z)
+    let haze = if bubble {
+      smoothstep(-0.001, 0.001, depth)
+    } else {
+      1.0 - smoothstep(-0.001, 0.001, depth)
+    }
+    glow = 0.76 * haze * smoothstep(0.0, 0.082, t) * (1.0 - smoothstep(0.18, 0.99, t))
+    width = 0.0025 + 0.045 * spark
+    tail = 0.0018
+    mode = 5
+  } else if (i < 5832 and (storm or wet)) or (i >= 7880 and i < 13712 and storm and (wx == 1 or wx == 5 or wx == 6)) {
+    // The eye selects a sliding 18³ window. A cell's key, offset, phase and
+    // velocity depend on the integer cell address, never its window index.
+    // A second, finer precipitation lattice shares the existing pool
+    // after the impact spray. The two scales drift independently.
+    let fine = i >= 7880
+    let cell = select(i, i - 7880, fine)
+    let size = if wet {
+      0.0075
+    } else if fine {
+      0.0095
+    } else {
+      0.012
+    }
+    let radial = b.radius[j] + f.height
+    let cx = f.normal.x * radial
+    let cy = f.normal.y * radial
+    let cz = f.normal.z * radial
+    let ix = i32(floor(cx / size)) + i32(cell % 18) - 9
+    let iy = i32(floor(cy / size)) + i32((cell / 18) % 18) - 9
+    let iz = i32(floor(cz / size)) + i32(cell / 324) - 9
+    let source = select(b.key[j], b.bio_seed[j], wx == 5 or (wet and b.has_reef[j] != 0))
+    let seed = sector_key(ix, iy, iz, source ^ select(u32(0), u32(31783), fine))
+    let px = (f32(ix) + rand_key(seed, 1)) * size
+    let py = (f32(iy) + rand_key(seed, 2)) * size
+    let pz = (f32(iz) + rand_key(seed, 3)) * size
+    let inv = 1.0 / max(0.001, sqrt(px * px + py * py + pz * pz))
+    let nx = px * inv
+    let ny = py * inv
+    let nz = pz * inv
+    let pigment = rand_key(seed, 4)
+    p.tint[i] = pigment
+    let ember = wx == 4 and pigment > 0.76
+    let rate = if wet {
+      0.055
+    } else if wx == 1 {
+      1.31
+    } else if wx == 6 {
+      0.69
+    } else if wx == 3 {
+      0.95
+    } else if wx == 5 or wx == 7 {
+      0.081
+    } else {
+      0.27
+    }
+    let cycle = rate * (0.78 + 0.44 * rand_key(seed, 5))
+    let age = fract(f.time * cycle + rand_key(seed, 6))
+    let fall = if wet or ember {
+      0.64
+    } else if wx == 3 or wx == 7 {
+      -0.14
+    } else if rain {
+      -1.0
+    } else {
+      -0.49
+    }
+    let wind = if wet {
+      0.19
+    } else if rain {
+      0.54
+    } else {
+      1.12
+    }
+    let swirl = if wet or rain {
+      0.0
+    } else {
+      0.42
+    }
+    let turn = tau * (age + pigment)
+    let slant = select(0.0, 0.72, rain and not wet)
+    let along = nx * 0.33 + ny + nz * 0.48
+    let dx = fall * nx + wind * (nz - 0.48 * ny) + slant * (0.33 - along * nx)
+    let dy = fall * ny + wind * (0.48 * nx - 0.33 * nz) + slant * (1.0 - along * ny)
+    let dz = fall * nz + wind * (0.33 * ny - nx) + slant * (0.48 - along * nz)
+    let offset = (age - 0.5) * size
+    x = px + dx * offset + size * swirl * sin(turn) / tau
+    y = py + dy * offset
+    z = pz + dz * offset + size * swirl * cos(turn) / tau
+    vx = (dx + swirl * cos(turn)) * size * cycle
+    vy = dy * size * cycle
+    vz = (dz - swirl * sin(turn)) * size * cycle
+    let d = sqrt((x - cx) * (x - cx) + (y - cy) * (y - cy) + (z - cz) * (z - cz)) / size
+    let fade = smoothstep(0.45, 1.5, d) * (1.0 - smoothstep(5.0, 7.4, d))
+    let life = smoothstep(0.0, 0.14, age) * (1.0 - smoothstep(0.86, 1.0, age))
+    if wet {
+      let below = b.radius[j] - sqrt(x * x + y * y + z * z)
+      glow = 0.09 * life * fade * f.submerged * pigment * pigment * smoothstep(0.0, 0.005, below)
+      width = 0.012 + 0.029 * pigment
+      mode = 4
+    } else {
+      let mut amount = b.weather_intensity[j]
+      if not rain {
+        let front = storm_cell(source, px, py, pz, f.time)
+        amount *= (0.08 + 0.92 * front) * (1.0 - smoothstep(3.5, 14.0, f.height))
+      }
+      let scatter = if wx == 5 {
+        0.91 + 0.64 * sin(turn)
+      } else if ember {
+        0.54 + 0.46 * sin(turn)
+      } else if rain {
+        0.42 + 0.76 * pigment
+      } else {
+        0.16 + 0.33 * pigment
+      }
+      glow = life * fade * amount * scatter * (1.0 - f.submerged)
+      width = if rain {
+        0.009 + 0.009 * pigment
+      } else if wx == 5 {
+        0.043 + 0.094 * pigment
+      } else {
+        0.032 + 0.064 * pigment
+      }
+      tail = if rain {
+        0.032 + 0.02 * pigment
+      } else if wx == 5 {
+        0.006
+      } else {
+        0.003
+      }
+      mode = 0
+    }
+  }
+  p.x[i] = x
+  p.y[i] = y
+  p.z[i] = z
+  p.vx[i] = vx
+  p.vy[i] = vy
+  p.vz[i] = vz
+  p.mode[i] = mode
+  p.width[i] = width
+  p.tail[i] = tail
+  glow *= if mode == 2 {
+    1.0
+  } else {
+    max(0.0, 1.0 - warp_mix * 2.0)
+  }
+  // Release the streak attributes before the height kernel. Only live
+  // drops in a precipitating column need a terrain sample.
+  if rain and mode == 0 and glow > 0.0 {
+    let distance = sqrt(x * x + y * y + z * z)
+    let height = distance - b.radius[j]
+    // Reserve two f32 epsilons for the radial length calculation.
+    // The head clears the ground and the entire trace clears the base.
+    let roundoff = distance / 4194304.0
+    let trace = tail * sqrt(vx * vx + vy * vy + vz * vz)
+    let ux = x / distance
+    let uy = y / distance
+    let uz = z / distance
+    let key = b.key[j]
+    let pressure = storm_cell(key, ux * b.radius[j], uy * b.radius[j], uz * b.radius[j], f.time)
+    let lat = ux * b.pole[j].x + uy * b.pole[j].y + uz * b.pole[j].z
+    let front = moist_front(pressure, b.cloud_cover[j], lat)
+    glow *= rain_front(front) * rain_ceiling(height + trace + roundoff)
+    if glow > 0.0 and height > roundoff {
+      let sea = max(0.0, wave_height(key, ux * b.radius[j], uy * b.radius[j], uz * b.radius[j], f.time))
+      let terrain = planet_height(key, ux, uy, uz, b.morph_ridge[j], b.morph_canyon[j], b.morph_karst[j], b.morph_mesa[j], b.morph_crater[j], b.morph_caldera[j], b.morph_shelf[j], b.morph_warp[j])
+      glow *= smoothstep(0.0, 0.001, height - roundoff - max(sea, terrain))
+    } else {
+      glow = 0.0
+    }
+  }
+  p.gain[i] = glow
+}

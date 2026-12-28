@@ -1,0 +1,28 @@
+// 8-D Gaussian direction, radius on a bounded shell. The draw index
+// advances by one per slot within a sector. Integer Weyl steps keep the
+// two R2 coordinates precise even at the upper end of the u32 domain.
+fn shell_angle(index: u32, pair: i32) -> f32 {
+  let step = select(u32(0xc13fa9a9), u32(0x91e10da5), (pair & 1) != 0)
+  let rotation = hash_u32((index >> 5) ^ wrapping_mul(u32(pair + 1), 2246822519))
+  let bits = wrapping_add(wrapping_mul(index, step), rotation)
+  return 6.2831853 * (f32(bits >> 8) / 16777216.0)
+}
+
+fn shell_radius(index: u32) -> f32 {
+  return 1.5 + 0.7 * rand_f32(index ^ 0x8da6b343)
+}
+
+fn gaussian_pair(index: u32, pair: i32) -> f32 {
+  // Range-reduce the logarithm for Box-Muller into [0.707,1.415].
+  let bits = hash_u32(index ^ wrapping_mul(u32(pair + 1), 3266489917))
+  let mut v = (0.5 + f32(bits >> 9)) / 8388608.0
+  let mut k = 0
+  while v < 0.70710678 {
+    v *= 2.0
+    k += 1
+  }
+  let t = (v - 1.0) / (v + 1.0)
+  let q = t * t
+  let ln = 2.0 * t * (1.0 + q * (0.33333334 + q * (0.2 + q * (0.14285715 + q * 0.11111111)))) - f32(k) * 0.69314718
+  return sqrt(-2.0 * ln)
+}

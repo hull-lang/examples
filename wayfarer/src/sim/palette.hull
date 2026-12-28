@@ -1,0 +1,475 @@
+use "./bodies"
+
+fn seed_dna(slot: i32, key: u32, is_moon: bool, pinned: bool) effects pure {
+  let i = clamp(slot, 0, 23)
+  seed_habitat(i, pinned)
+  let kind = Bodies.climate[i]
+  let liq = Bodies.liquid[i]
+  let pressure = Bodies.pressure_bar[i]
+  let air = smoothstep(0.003, 0.23, pressure)
+  // Exposed solvent or a temperate, dense atmosphere weathers the rock.
+  // Replacing the biosphere must leave the substrate and sky unchanged.
+  let ocean = Bodies.ocean_frac[i]
+  let weathered = ocean > 0.0 or (liq == 0 and pressure >= 0.23 and land_habitat(kind, Bodies.surface_k[i], Bodies.gravity[i], ocean))
+  let barren = not weathered and kind < 7 and not pinned
+  let band = mineral_band()
+  seed_material(i, kind, pinned)
+  Bodies.ocean_flag[i] = if liq != 0 {
+    1.0
+  } else {
+    0.0
+  }
+  Bodies.lava_flag[i] = if liq == 4 {
+    1.0
+  } else {
+    0.0
+  }
+
+  // Meridian retains its photographed palette. Elsewhere use the
+  // correlated decoder within the hue gamut of the physical solvent.
+  let h_gas = select(PlanetNN.unit[8], rand_key(key, 15), pinned)
+  let h_rock = select(PlanetNN.unit[12], rand_key(key, 16), pinned)
+  let h_water = select(PlanetNN.unit[17], rand_key(key, 17), pinned)
+  let h_haze = select(PlanetNN.unit[10], rand_key(key, 18), pinned)
+  let h_ring = rand_key(key, 19)
+  let h_accent = select(PlanetNN.unit[21], rand_key(key, 20), pinned)
+  let h_aur = select(PlanetNN.unit[25], rand_key(key, 53), pinned)
+
+  // 4-gas atmospheric chemistry (continuous across N2/O2, CO2/SO2, CH4/Tholin, Exotic-Ar/Violet)
+  let gas_class = u32(h_gas * 4.0)
+  let mut air_hue = 0.57 + (rand_key(key, 54) - 0.5) * 0.12
+  let mut air_sat = 0.64 + rand_key(key, 21) * 0.24
+  let mut air_val = 0.66 + rand_key(key, 22) * 0.22
+  let mut haze_hue = fract(0.07 + (h_haze - 0.5) * 0.09)
+  let mut haze_sat = 0.58 + rand_key(key, 23) * 0.28
+
+  if kind == 2 or liq == 4 {
+    // Volcanic sulfur/ash sky
+    air_hue = fract(0.03 + (h_gas - 0.5) * 0.09)
+    air_sat = 0.78 + rand_key(key, 21) * 0.16
+    air_val = 0.54 + rand_key(key, 22) * 0.18
+    haze_hue = fract(0.08 + (h_haze - 0.5) * 0.06)
+  } else if kind != 0 and gas_class == 1 {
+    // CO2/SO2 amber/butterscotch atmosphere
+    air_hue = fract(0.08 + (rand_key(key, 54) - 0.5) * 0.12)
+    haze_hue = fract(0.56 + (h_haze - 0.5) * 0.14)
+  } else if kind != 0 and gas_class == 2 {
+    // CH4/Tholin emerald/teal/gold Titan twilight
+    air_hue = fract(0.45 + (rand_key(key, 54) - 0.5) * 0.16)
+    haze_hue = fract(0.11 + (h_haze - 0.5) * 0.12)
+  } else if kind != 0 and gas_class == 3 {
+    // Exotic Argon/Ozone indigo-violet-rose sky
+    air_hue = fract(0.72 + (rand_key(key, 54) - 0.5) * 0.18)
+    haze_hue = fract(0.92 + (h_haze - 0.5) * 0.14)
+  }
+  if kind == 5 {
+    air_val = 0.0
+  } else if kind == 1 {
+    air_hue = 0.568
+    air_sat = 0.67
+    haze_hue = 0.075
+  } else if kind == 4 {
+    // Blue-violet haze makes the low emerald brine edge distinct.
+    air_hue = 0.639 + 0.077 * h_gas
+    air_sat = 0.82
+    haze_hue = 0.77 + h_haze * 0.15
+  }
+
+  if not pinned {
+    air_hue = fract(1.0 + air_hue + 0.095 * (h_gas - 0.5))
+    air_sat = mix(air_sat, 0.45 + 0.5 * PlanetNN.unit[9], 0.68)
+    haze_sat = mix(haze_sat, 0.37 + 0.55 * PlanetNN.unit[11], 0.68)
+  }
+
+  if barren {
+    let dust = band == 0 or band == 3 or band == 7
+    air_hue = fract(1.0 + select(0.57, 0.074, dust) + 0.135 * PlanetNN.input[14])
+    haze_hue = fract(1.0 + select(0.644, 0.097, dust) + 0.12 * PlanetNN.input[15])
+  }
+  if liq == 3 {
+    // Photochemical tholins absorb short wavelengths in the haze.
+    air_hue = 0.057 + 0.061 * h_gas
+    haze_hue = 0.069 + 0.046 * h_haze
+    haze_sat = 0.76 + 0.2 * h_gas
+  }
+  air_sat *= 1.0 - 0.23 * smoothstep(0.68, 0.83, air_hue)
+  haze_sat *= 1.0 - 0.3 * smoothstep(0.7, 0.87, haze_hue)
+  air_val *= sqrt(air)
+
+  // Rock mineral palette (continuous geology-grounded spectrum, preserving iconic origin look)
+  let mut rock_hue = fract(0.02 + h_rock * 0.16)
+  let mut rock_sat = 0.45 + rand_key(key, 24) * 0.32
+  if kind == 0 {
+    rock_hue = fract(0.008 + h_rock * 0.065)
+    rock_sat = 0.72 + rand_key(key, 24) * 0.22
+  } else if kind == 1 {
+    rock_hue = fract(0.57 + (h_rock - 0.5) * 0.14)
+    rock_sat = 0.28 + rand_key(key, 24) * 0.24
+  } else if kind == 3 {
+    // Oxidised sandstone, from hematite to pale iron-rich siltstone.
+    rock_hue = 0.009 + h_rock * 0.049
+    rock_sat = 0.81 + rand_key(key, 24) * 0.16
+  } else if kind == 4 {
+    rock_hue = fract(0.32 + h_rock * 0.52)
+    rock_sat = 0.36 + rand_key(key, 24) * 0.3
+  } else if kind == 6 {
+    rock_hue = fract(0.06 + h_rock * 0.38)
+    rock_sat = 0.44 + rand_key(key, 24) * 0.3
+  } else if kind == 5 {
+    rock_hue = fract(0.07 + h_rock * 0.42)
+  }
+
+  if barren {
+    let oxide = select(0.982, 0.635, band == 1)
+    let salts = select(0.112, 0.128, band == 3)
+    let silicate = select(0.441, 0.712, band == 5)
+    let ice = select(0.603, 0.067, band == 7)
+    let hue = select(select(oxide, salts, band >= 2), select(silicate, ice, band >= 6), band >= 4)
+    rock_hue = fract(1.0 + hue + 0.036 * (h_rock - 0.5))
+    rock_sat = select(0.48 + 0.39 * PlanetNN.unit[9], 0.088 + 0.12 * h_rock, band == 1 or band == 2)
+  }
+
+  if kind == 5 {
+    rock_sat = 0.065 + rand_key(key, 24) * 0.08
+  }
+
+  // Keep dark minerals comparatively neutral. Cap chroma for strong
+  // silicate pigments while leaving oxidised red beds distinguishable.
+  rock_sat *= mix(0.52, 0.86, 1.0 - smoothstep(0.07, 0.22, min(rock_hue, 1.0 - rock_hue)))
+  // Liquid palette driven by true liquid chemistry (1=water, 2=brine, 3=methane, 4=lava)
+  let mut water_hue = fract(0.49 + (h_water - 0.5) * 0.09)
+  let mut water_sat = 0.94
+  let mut water_val = 0.42
+  if liq == 2 {
+    water_hue = fract(0.44 + (h_water - 0.5) * 0.11)  // Luminous turquoise/emerald brine
+    water_val = 0.5
+  } else if liq == 3 {
+    water_hue = fract(0.09 + (h_water - 0.5) * 0.07)  // Golden-amber Titan methane
+    water_sat = 0.86
+    water_val = 0.38
+  }
+
+  // Synoptic variability changes condensate supply by ±10%. Rainout
+  // balances half the maximum cover at a flux of 0.0015.
+  let supply = Bodies.evaporation[i] * (1.1 - 0.2 * rand_key(key, 52))
+  let cloud = if kind == 7 {
+    0.68 + 0.295 * PlanetNN.unit[23]
+  } else {
+    0.98 * supply / (supply + 0.0015)
+  }
+  Bodies.cloud_cover[i] = cloud
+
+  // Magnetospheric aurora curtains driven by retained atmosphere and dynamo seed.
+  Bodies.aurora_strength[i] = if not is_moon and air > 0.05 and (h_aur > 0.42 or kind == 7) {
+    select(1.2 * h_aur, 0.45 + rand_key(key, 56) * 0.75, pinned)
+  } else {
+    0.0
+  }
+
+  Bodies.air[i].x = hsv_r(air_hue, air_sat, air_val)
+  Bodies.air[i].y = hsv_g(air_hue, air_sat, air_val)
+  Bodies.air[i].z = hsv_b(air_hue, air_sat, air_val)
+  Bodies.haze[i].x = hsv_r(haze_hue, haze_sat, 0.96 * sqrt(air))
+  Bodies.haze[i].y = hsv_g(haze_hue, haze_sat, 0.96 * sqrt(air))
+  Bodies.haze[i].z = hsv_b(haze_hue, haze_sat, 0.96 * sqrt(air))
+  let lo_v = if barren {
+    select(select(0.068, 0.017, band == 1), 0.21, band == 2)
+  } else if liq == 4 {
+    0.026
+  } else {
+    0.052 + select(PlanetNN.unit[13], rand_key(key, 32), pinned) * 0.065
+  }
+  let hi_v = if barren {
+    select(select(0.36 + 0.29 * PlanetNN.unit[14], 0.132, band == 1), 0.82, band == 2)
+  } else if liq == 4 {
+    0.14
+  } else {
+    0.34 + select(PlanetNN.unit[14], rand_key(key, 33), pinned) * 0.24
+  }
+  Bodies.rock_lo[i].x = hsv_r(rock_hue, rock_sat * 0.48, lo_v)
+  Bodies.rock_lo[i].y = hsv_g(rock_hue, rock_sat * 0.48, lo_v)
+  Bodies.rock_lo[i].z = hsv_b(rock_hue, rock_sat * 0.48, lo_v)
+  Bodies.rock_hi[i].x = hsv_r(fract(rock_hue + 0.03), rock_sat, hi_v)
+  Bodies.rock_hi[i].y = hsv_g(fract(rock_hue + 0.03), rock_sat, hi_v)
+  Bodies.rock_hi[i].z = hsv_b(fract(rock_hue + 0.03), rock_sat, hi_v)
+
+  let acc_hue = if kind == 4 {
+    fract(0.28 + h_accent * 0.24)
+  } else if kind == 1 {
+    fract(0.55 + h_accent * 0.06)
+  } else {
+    fract(rock_hue + 0.06)
+  }
+  let acc_sat = if kind == 1 {
+    0.16
+  } else {
+    0.48 + rand_key(key, 34) * 0.24
+  }
+  let acc_val = if liq == 4 {
+    0.19
+  } else if kind == 1 {
+    0.86
+  } else {
+    0.66 + rand_key(key, 35) * 0.2
+  }
+  Bodies.accent[i].x = hsv_r(acc_hue, acc_sat, acc_val)
+  Bodies.accent[i].y = hsv_g(acc_hue, acc_sat, acc_val)
+  Bodies.accent[i].z = hsv_b(acc_hue, acc_sat, acc_val)
+  Bodies.water_shallow[i].x = hsv_r(water_hue, water_sat, water_val)
+  Bodies.water_shallow[i].y = hsv_g(water_hue, water_sat, water_val)
+  Bodies.water_shallow[i].z = hsv_b(water_hue, water_sat, water_val)
+  let deep = select(0.034 + 0.095 * PlanetNN.unit[18], 0.082, pinned)
+  Bodies.water_deep[i].x = hsv_r(fract(water_hue + 0.08), 0.96, deep)
+  Bodies.water_deep[i].y = hsv_g(fract(water_hue + 0.08), 0.96, deep)
+  Bodies.water_deep[i].z = hsv_b(fract(water_hue + 0.08), 0.96, deep)
+  // Ring optical depth is independent of the body's gas chemistry.
+  // One broad division and zero to two narrow gaps split 3..12 belts.
+  let dust_hue = fract(0.034 + 0.127 * h_ring + 0.47 * floor(1.33 * h_ring))
+  let dust_sat = 0.29 + 0.59 * rand_key(key, 36)
+  let frost_hue = fract(0.46 + 0.36 * rand_key(key, 60))
+  let frost_sat = 0.065 + (1.0 - h_ring) * 0.41
+  Bodies.ring_tint[i].x = hsv_r(dust_hue, dust_sat, 0.74)
+  Bodies.ring_tint[i].y = hsv_g(dust_hue, dust_sat, 0.74)
+  Bodies.ring_tint[i].z = hsv_b(dust_hue, dust_sat, 0.74)
+  Bodies.ring_ice[i].x = hsv_r(frost_hue, frost_sat, 0.95)
+  Bodies.ring_ice[i].y = hsv_g(frost_hue, frost_sat, 0.95)
+  Bodies.ring_ice[i].z = hsv_b(frost_hue, frost_sat, 0.95)
+  Bodies.ring_profile[i].x = 3.0 + floor(10.0 * rand_key(key, 64))
+  Bodies.ring_profile[i].y = 0.012 + 0.047 * rand_key(key, 62)
+  Bodies.ring_profile[i].z = h_ring
+  Bodies.divisions[i].x = 0.32 + 0.39 * rand_key(key, 63)
+  Bodies.divisions[i].y = if rand_key(key, 61) > 0.33 {
+    0.085 + 0.156 * rand_key(key, 66)
+  } else {
+    -1.0
+  }
+  Bodies.divisions[i].z = if rand_key(key, 61) > 0.66 {
+    0.77 + 0.145 * rand_key(key, 65)
+  } else {
+    -1.0
+  }
+  if i < 8 {
+    seed_giant(i, key, kind == 7)
+  }
+  seed_optics(i)
+  seed_ecology(i, pinned)
+}
+
+// A replacement seed can arrive while another body is in view. Decode
+// changed rows only, including their original physical weather channels.
+pub fn sync_biospheres() -> u32 effects pure {
+  let pinned = System.sx == 0 and System.sy == 0 and System.sz == 0
+  let mut changed = false
+  for i in 0..24 {
+    if Bodies.diversity_key[i] != body_sample(i, Bodies.bio_seed[i]) {
+      decode_world(i, body_sample(i, Bodies.key[i]))
+      seed_habitat(i, pinned)
+      seed_ecology(i, pinned)
+      changed = true
+    }
+  }
+  return select(u32(0), u32(1), changed)
+}
+
+fn seed_ecology(slot: i32, pinned: bool) effects pure {
+  let i = clamp(slot, 0, 23)
+  let kind = Bodies.climate[i]
+  let liq = Bodies.liquid[i]
+  let tier = Bodies.life_tier[i]
+  let cloud = Bodies.cloud_cover[i]
+  let air = smoothstep(0.003, 0.23, Bodies.pressure_bar[i])
+  // Rain, snow, dust and mineral aerosols retain the physical weather
+  // channels. The spore roll and its intensity use the living sample.
+  let h_wx = select(PlanetNN.unit[23], rand_key(Bodies.key[i], 52), pinned)
+  let weather_gain = PlanetNN.unit[24]
+  let key = Bodies.bio_seed[i]
+  let index = Bodies.diversity_key[i]
+  if index != wrapping_add(System.chart, u32(i)) {
+    decode_world(i, index)
+  }
+  Bodies.flora_latent[i].x = PlanetNN.input[8]
+  Bodies.flora_latent[i].y = PlanetNN.input[9]
+  Bodies.flora_latent[i].z = PlanetNN.input[10]
+  Bodies.flora_latent[i].w = PlanetNN.input[11]
+  Bodies.flora_latent_b[i].x = PlanetNN.input[12]
+  Bodies.flora_latent_b[i].y = PlanetNN.input[13]
+  Bodies.flora_latent_b[i].z = PlanetNN.input[14]
+  Bodies.flora_latent_b[i].w = PlanetNN.input[15]
+  Bodies.surf_depth[i] = select(0.0, 0.18 + 1.38 * PlanetNN.unit[28], Bodies.life_tier[i] != 0 and Bodies.ocean_frac[i] > 0.0)
+  let vocal = Bodies.life_tier[i] == 3
+  Bodies.bio_hz[i] = select(0.0, 48.0 + 112.0 * PlanetNN.unit[29], vocal)
+  Bodies.bio_warmth[i] = select(0.0, PlanetNN.unit[30], vocal)
+  Bodies.call_interval[i] = select(0.0, 6.0 + 20.0 * PlanetNN.unit[31], vocal)
+
+  let h_bio = select(PlanetNN.unit[21], rand_key(key, 20), pinned)
+  let h_flora = select(PlanetNN.unit[20], rand_key(key, 51), pinned)
+  let spores = select(PlanetNN.unit[23], rand_key(key, 52), pinned)
+  // A living sea does not imply an exposed, habitable continent.
+  let mut flora: u32 = 0
+  if tier >= 2 and land_habitat(kind, Bodies.surface_k[i], Bodies.gravity[i], Bodies.ocean_frac[i]) {
+    let niche = fract(1.0 + h_flora + 0.49 * PlanetNN.input[12])
+    flora = select(1 + min(u32(3), u32(4.0 * niche)), u32(1), pinned)
+  }
+  Bodies.flora_kind[i] = flora
+
+  // Flora color complementary/triadic to star class + local DNA
+  let flora_hue = if flora == 1 {
+    0.332 + (h_flora - 0.34) * 0.24
+  } else if flora == 2 {
+    fract(0.36 + (h_flora - 0.5) * 0.12)
+  } else if flora == 3 {
+    fract(0.48 + h_bio * 0.42)
+  } else if flora == 4 {
+    fract(0.78 + (h_bio - 0.5) * 0.36)
+  } else {
+    fract(0.28 + (h_flora - 0.5) * 0.44)
+  }
+  Bodies.flora_tint[i].x = hsv_r(flora_hue, 0.68, 0.62)
+  Bodies.flora_tint[i].y = hsv_g(flora_hue, 0.68, 0.62)
+  Bodies.flora_tint[i].z = hsv_b(flora_hue, 0.68, 0.62)
+
+  let bio_str = if liq == 4 {
+    0.92
+  } else if rand_key(key, 26) > 0.52 or kind == 4 {
+    0.45 + rand_key(key, 27) * 0.6
+  } else {
+    0.15
+  }
+
+  let b_hue = if liq == 4 {
+    0.055
+  } else {
+    fract(0.46 + h_bio * 0.42)
+  }
+  Bodies.biolum[i].x = hsv_r(b_hue, 0.88, 1.0)
+  Bodies.biolum[i].y = hsv_g(b_hue, 0.88, 1.0)
+  Bodies.biolum[i].z = hsv_b(b_hue, 0.88, 1.0)
+  Bodies.biolum_strength[i] = select(0.0, select(PlanetNN.unit[22], bio_str, pinned), tier >= 2)
+
+  let mut wx: u32 = 0
+  let mut wx_int = 0.0
+  if air == 0.0 or kind == 7 {
+    wx = 0
+  } else if liq == 4 {
+    wx = 4
+    wx_int = 0.45 + h_wx * 0.5
+  } else if kind == 1 and liq == 0 {
+    if h_wx > 0.35 {
+      wx = 2
+      wx_int = 0.3 + h_wx * 0.6
+    }
+  } else if liq == 3 and cloud > 0.115 and h_wx > 0.4 {
+    wx = 6
+    wx_int = 0.43 + 0.53 * h_wx
+  } else if liq == 2 and cloud > 0.42 and h_wx < 0.55 {
+    wx = 7
+    wx_int = 0.85 - 0.58 * h_wx
+  } else if flora == 4 and spores > 0.18 {
+    wx = 5
+    wx_int = 0.45 + 0.55 * spores
+  } else if liq == 0 {
+    if h_wx > 0.48 {
+      wx = 3
+      wx_int = 0.25 + h_wx * 0.55
+    }
+  } else if (liq == 1 or liq == 2) and cloud > 0.42 and h_wx > 0.6 and rand_key(Bodies.key[i], 52) < 0.44 {
+    // Require both a convective weather regime and a moist synoptic phase.
+    wx = 1
+    wx_int = 0.4 + (h_wx - 0.6) * 1.25
+  }
+  Bodies.weather_kind[i] = wx
+  // Giant vortices have cloud lightning but no ground precipitation.
+  let gain = select(weather_gain, PlanetNN.unit[24], wx == 5)
+  let front = select(wx_int * (0.42 + gain), gain, kind == 7)
+  let intensity = min(1.0, select(front, wx_int, pinned) * air)
+  Bodies.weather_intensity[i] = intensity
+}
+
+// Interpolate through ammonia, water, clear Rayleigh, alkali and silicate
+// decks in OKLab. A cold methane envelope follows a separate continuum.
+fn seed_giant(slot: i32, key: u32, giant: bool) effects pure {
+  let i = clamp(slot, 0, 7)
+  if not giant {
+    Bodies.band_freq[i] = 0.0
+    Bodies.band_contrast[i] = 0.0
+    Bodies.eddy[i] = 0.0
+    Bodies.storm_count[i] = 0
+    Bodies.polar_hex[i] = 0.0
+    Bodies.thermal_glow[i] = 0.0
+    Bodies.giant_lo[i].x = 0.0
+    Bodies.giant_lo[i].y = 0.0
+    Bodies.giant_lo[i].z = 0.0
+    Bodies.giant_hi[i].x = 0.0
+    Bodies.giant_hi[i].y = 0.0
+    Bodies.giant_hi[i].z = 0.0
+    return
+  }
+  let temp = Bodies.equilibrium_k[i]
+  let kg = Bodies.mass_kg[i]
+  let massive = kg / (kg + 7.5e26)
+  let methane = (key & 3) == 1
+  let water = smoothstep(145.0, 175.0, temp)
+  let clear = smoothstep(290.0, 350.0, temp)
+  let iron = smoothstep(763.0, 937.0, temp)
+  let silicate = smoothstep(1380.0, 1650.0, temp)
+  let cold = select(1.0 - water, 0.0, methane)
+  let pearl = water * (1.0 - clear)
+  // Independent angular strata control jet density, eddy strength and
+  // the abundance of vortices. The decoder supplies the undertone.
+  let index = wrapping_add(System.chart, u32(i))
+  let jets = shell_angle(index, 0) * 0.159154943
+  let spin = shell_angle(index, 1) * 0.159154943
+  let storms = shell_angle(index, 2) * 0.159154943
+  let hue = fract(1.0 + PlanetNN.unit[8] + 0.68 * PlanetNN.input[13])
+  let dye = fract(1.0 + PlanetNN.unit[10] + 0.51 * PlanetNN.input[9])
+  let satin = 1.0 - smoothstep(0.26, 0.71, 0.32 * massive + 0.68 * rand_key(key, 177))
+  let turbulent = cold * (1.0 - satin)
+  let flow = 0.21 + 0.73 * spin + 0.11 * massive
+  let shear = select(0.13 + 0.87 * max(turbulent, max(0.65 * pearl, 0.79 * iron)), 0.12, methane)
+  let density = select(0.24 + 0.76 * max(cold, max(0.78 * pearl, 0.38 * iron)), 0.21, methane)
+  let drive = 0.09 + 0.91 * max(turbulent, max(0.43 * pearl, 0.39 * iron))
+  Bodies.band_freq[i] = 45.0 * density * smoothstep(0.075, 1.0, jets)
+  Bodies.band_contrast[i] = 0.04 + 0.96 * drive * (0.49 + 0.51 * rand_key(key, 178))
+  Bodies.eddy[i] = clamp(shear * flow, 0.0, 1.0)
+  Bodies.storm_count[i] = min(u32(3), u32(storms * 4.0))
+  Bodies.polar_hex[i] = cold * smoothstep(0.38, 0.84, satin)
+  Bodies.thermal_glow[i] = smoothstep(850.0, 1250.0, temp) * (0.34 + 0.66 * silicate)
+
+  let cream = mix(0.45, 0.714, satin) + 0.071 * dye
+  let blue = 0.183 + 0.155 * hue
+  let charcoal = 0.126 + 0.087 * hue + 0.063 * silicate
+  let l = mix(mix(cream, 0.719 + 0.082 * dye, water), mix(blue, charcoal, iron), clear)
+  let a = mix(mix(0.098 - 0.094 * satin, 0.052 * hue - 0.048, water), mix(-0.058 + 0.107 * hue, 0.021 + 0.053 * dye, iron), clear)
+  let b = mix(mix(0.091 + 0.03 * hue, 0.089 * dye - 0.054, water), mix(-0.059 - 0.086 * dye, 0.088 * hue - 0.041, iron), clear)
+  let ivory = mix(0.881 + 0.063 * hue, 0.981, water)
+  let high = mix(ivory, mix(blue + 0.182, charcoal + 0.173 + 0.138 * silicate, iron), clear)
+  let aqua = smoothstep(0.14, 0.79, hue)
+  if methane {
+    Bodies.giant_lo[i].x = 0.42 + 0.26 * aqua + 0.12 * dye
+    Bodies.giant_lo[i].y = 0.052 * (1.0 - aqua) - 0.124 * aqua
+    Bodies.giant_lo[i].z = -0.183 + 0.16 * aqua
+    Bodies.giant_hi[i].x = 0.64 + 0.25 * aqua
+    Bodies.giant_hi[i].y = -0.019 - 0.051 * aqua
+    Bodies.giant_hi[i].z = -0.129 + 0.103 * aqua
+  } else {
+    Bodies.giant_lo[i].x = l
+    Bodies.giant_lo[i].y = a
+    Bodies.giant_lo[i].z = b
+    Bodies.giant_hi[i].x = high
+    Bodies.giant_hi[i].y = mix(mix(0.017, a * 0.45, water), a * 0.68, clear)
+    Bodies.giant_hi[i].z = mix(mix(0.049 + 0.039 * dye, b * 0.29, water), b * 1.29, clear)
+  }
+  let gas = mix(0.093 + 0.036 * hue, 0.49 + 0.119 * dye, water)
+  let alkali = mix(0.551 + 0.173 * hue, 1.005 + 0.038 * silicate, iron)
+  let air_hue = select(fract(mix(gas, alkali, clear)), 0.714 - 0.221 * aqua, methane)
+  let saturation = select(mix(mix(0.59, 0.21, water), 0.949, clear), 0.56 + 0.27 * dye, methane)
+  let brightness = select(mix(0.91, 0.39 + 0.4 * iron, clear), 0.82, methane)
+  let haze = saturation * (0.61 + 0.39 * clear)
+  Bodies.air[i].x = hsv_r(air_hue, saturation, brightness)
+  Bodies.air[i].y = hsv_g(air_hue, saturation, brightness)
+  Bodies.air[i].z = hsv_b(air_hue, saturation, brightness)
+  Bodies.haze[i].x = hsv_r(air_hue, haze, brightness)
+  Bodies.haze[i].y = hsv_g(air_hue, haze, brightness)
+  Bodies.haze[i].z = hsv_b(air_hue, haze, brightness)
+  Bodies.mie[i] = 0.24 + 1.24 * max(cold, max(pearl, silicate)) + 0.22 * dye
+}

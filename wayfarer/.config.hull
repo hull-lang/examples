@@ -1,0 +1,16 @@
+config {
+  layers {
+    layer shared {
+      dir: "src/shared", allow: ["self"]
+    }
+    layer sim {
+      dir: "src/sim", allow: ["self", "shared"]
+    }
+    layer shaders {
+      dir: "src/shaders", allow: ["sim", "self"]
+    }
+  }
+  lint {
+    max_file_lines: 500
+  }
+}

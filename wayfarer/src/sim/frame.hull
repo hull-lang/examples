@@ -1,0 +1,497 @@
+use "./universe"
+
+enum Sight {
+  Scan
+  Pinned
+  Approach
+  Parking
+}
+
+// Orthonormal 3D camera frame with unconstrained 360-degree manual attitude
+// with up to two primary lights and the local water column.
+hull Flight[1] {
+  home: i32
+  target_id: i32
+  // -1 when free, 0..26 for local bodies, 27 for an unresolved system.
+  lock_slot: i32
+  lock_x: i32
+  lock_y: i32
+  lock_z: i32
+  lock_dir: Vec3
+  lock_km: f32
+  sight: Sight
+  normal: Vec3
+  remainder: Vec3
+  tangent: Vec3
+  right: Vec3
+  up: Vec3
+  forward: Vec3
+  velocity: Vec3
+  sun: Vec3
+  sun2: Vec3
+  sun_visible: f32
+  companion_visible: f32
+  height: f32
+  altitude: f32
+  seabed: f32
+  wave_h: f32
+  water_depth: f32
+  submerged: f32
+  splash: f32
+  impact: Vec3
+  wake: Vec3
+  impact_time: f32
+  speed: f32
+  side_speed: f32
+  pitch: f32
+  roll: f32
+  free_cam: i32
+  time: f32
+  clock_error: f32
+  dt: f32
+  aspect: f32
+  view_h: f32
+  photo: i32
+  shadow_anchor: Vec3
+  shadow_size: f32
+  focal: f32
+  orbit_lod: f32
+  warp: f32
+  supercruise: f32
+  cruise_pulse: f32
+  warp_phase: u32
+  passage: f32
+  fold: f32
+  heat: f32
+  scan_pulse: f32
+  scanned_star: u32
+}
+
+enum Motion {
+  Skim
+  Manual
+  Climb
+  Orbit
+  Descent
+  Transfer
+  Dive
+}
+
+hull Helm[1] {
+  mode: Motion
+  tour: i32
+  elapsed: f32
+  drive: f32
+  drive_s: f32
+  dx: i32
+  dy: i32
+  dz: i32
+  dest_sx: i32
+  dest_sy: i32
+  dest_sz: i32
+  dest_slot: i32
+  dest_exact: i32
+  throttle: f32
+  thrust: f32
+  strafe: f32
+  boost: f32
+  brake: f32
+  pan: f32
+  tilt: f32
+  ground_h: f32
+  start_h: f32
+  start_pitch: f32
+  origin: Vec3
+  departure: i32
+  transfer_s: f32
+}
+
+fn unit_length(x: f32, y: f32, z: f32) -> f32 {
+  return 1.0 / max(0.000001, sqrt(x * x + y * y + z * z))
+}
+
+fn orient(nx: f32, ny: f32, nz: f32, tx: f32, ty: f32, tz: f32) effects pure {
+  let inv_n = unit_length(nx, ny, nz)
+  Flight.normal.x = nx * inv_n
+  Flight.normal.y = ny * inv_n
+  Flight.normal.z = nz * inv_n
+  Flight.remainder.x = 0.0
+  Flight.remainder.y = 0.0
+  Flight.remainder.z = 0.0
+  let dot_n = (tx * nx + ty * ny + tz * nz) * inv_n * inv_n
+  let x = tx - nx * dot_n
+  let y = ty - ny * dot_n
+  let z = tz - nz * dot_n
+  let inv_t = unit_length(x, y, z)
+  Flight.tangent.x = x * inv_t
+  Flight.tangent.y = y * inv_t
+  Flight.tangent.z = z * inv_t
+}
+
+fn ortho_frame(fx: f32, fy: f32, fz: f32, ux: f32, uy: f32, uz: f32) effects pure {
+  let inv_f = unit_length(fx, fy, fz)
+  let nfx = fx * inv_f
+  let nfy = fy * inv_f
+  let nfz = fz * inv_f
+  // right = normalize(forward x up)
+  let rx = nfy * uz - nfz * uy
+  let ry = nfz * ux - nfx * uz
+  let rz = nfx * uy - nfy * ux
+  let inv_r = unit_length(rx, ry, rz)
+  let nrx = rx * inv_r
+  let nry = ry * inv_r
+  let nrz = rz * inv_r
+  // up = right x forward
+  Flight.forward.x = nfx
+  Flight.forward.y = nfy
+  Flight.forward.z = nfz
+  Flight.right.x = nrx
+  Flight.right.y = nry
+  Flight.right.z = nrz
+  Flight.up.x = nry * nfz - nrz * nfy
+  Flight.up.y = nrz * nfx - nrx * nfz
+  Flight.up.z = nrx * nfy - nry * nfx
+}
+
+fn heading(yaw: f32) effects pure {
+  let x = Flight.normal.x
+  let y = Flight.normal.y
+  let z = Flight.normal.z
+  let a = Flight.tangent.x
+  let b = Flight.tangent.y
+  let c = Flight.tangent.z
+  let co = cos(yaw)
+  let si = sin(yaw)
+  orient(x, y, z, a * co + (b * z - c * y) * si, b * co + (c * x - a * z) * si, c * co + (a * y - b * x) * si)
+}
+
+// At reef speed a single tick may move by less than one float unit
+// on the sphere. Carry the lost chord into both the next tick and the
+// camera-relative projection. An explicit orient or handoff resets it.
+fn move_normal(dx: f32, dy: f32, dz: f32, tx: f32, ty: f32, tz: f32) effects pure {
+  let x = Flight.normal.x
+  let y = Flight.normal.y
+  let z = Flight.normal.z
+  let a = dx + Flight.remainder.x
+  let b = dy + Flight.remainder.y
+  let c = dz + Flight.remainder.z
+  orient(x + a, y + b, z + c, tx, ty, tz)
+  Flight.remainder.x = a - (Flight.normal.x - x)
+  Flight.remainder.y = b - (Flight.normal.y - y)
+  Flight.remainder.z = c - (Flight.normal.z - z)
+}
+
+fn travel_dir(angle: f32, dx: f32, dy: f32, dz: f32) effects pure {
+  let x = Flight.normal.x
+  let y = Flight.normal.y
+  let z = Flight.normal.z
+  let co = cos(angle)
+  let si = sin(angle)
+  let bend = if co > 0.0 {
+    -si * si / (1.0 + co)
+  } else {
+    co - 1.0
+  }
+  let tx = Flight.tangent.x
+  let ty = Flight.tangent.y
+  let tz = Flight.tangent.z
+  let proj = tx * dx + ty * dy + tz * dz
+  let ntx = tx + (dx * bend - x * si) * proj
+  let nty = ty + (dy * bend - y * si) * proj
+  let ntz = tz + (dz * bend - z * si) * proj
+  move_normal(x * bend + dx * si, y * bend + dy * si, z * bend + dz * si, ntx, nty, ntz)
+}
+
+fn travel(angle: f32) effects pure {
+  travel_dir(angle, Flight.tangent.x, Flight.tangent.y, Flight.tangent.z)
+}
+
+fn orbit_pitch(p: i32) -> f32 {
+  if Bodies.climate[clamp(p, 0, 26)] == 7 {
+    return -1.545
+  }
+  return -1.46
+}
+
+// Sample each stellar sightline once per camera, including ridges beyond
+// the shadow atlas. Underwater, start the atmospheric path at the surface.
+fn clear_sky(slot: i32, star: i32, dx: f32, dy: f32, dz: f32, distance: f32) -> f32 {
+  let p = clamp(slot, 0, 26)
+  let r = Bodies.radius[p]
+  if p == star {
+    return 1.0
+  }
+  for k in 0..26 {
+    if k != p and k != star and Bodies.radius[k] > 0.0 {
+      let x = Bodies.pos[k].x - Bodies.pos[p].x - Flight.normal.x * (r + Flight.height)
+      let y = Bodies.pos[k].y - Bodies.pos[p].y - Flight.normal.y * (r + Flight.height)
+      let z = Bodies.pos[k].z - Bodies.pos[p].z - Flight.normal.z * (r + Flight.height)
+      let t = x * dx + y * dy + z * dz
+      if t > 0.0 and t < distance {
+        let a = x - dx * t
+        let b = y - dy * t
+        let c = z - dz * t
+        if a * a + b * b + c * c < Bodies.radius[k] * Bodies.radius[k] {
+          return 0.0
+        }
+      }
+    }
+  }
+  let eye = r + max(Flight.height, Flight.wave_h)
+  let mu = Flight.normal.x * dx + Flight.normal.y * dy + Flight.normal.z * dz
+  let tangent = max(0.0, -mu * eye)
+  let impact = eye * sqrt(max(0.0, 1.0 - min(mu, 0.0) * min(mu, 0.0)))
+  if p >= 24 or Bodies.climate[p] == 7 {
+    return select(0.0, 1.0, impact >= r or mu >= 0.0)
+  }
+  if impact < r - 3.0 {
+    return 0.0
+  }
+  if impact > r + 9.0 or Flight.height > 4.3 * r {
+    return 1.0
+  }
+  let mut t = max(0.008, tangent - sqrt(18.0 * r + 81.0))
+  let mut light = 1.0
+  for i in 0..48 {
+    let x = Flight.normal.x * eye + dx * t
+    let y = Flight.normal.y * eye + dy * t
+    let z = Flight.normal.z * eye + dz * t
+    let d = sqrt(x * x + y * y + z * z)
+    if d > r + 9.0 and t > tangent {
+      break
+    }
+    let gap = d - r - surface_height(p, x / d, y / d, z / d)
+    light = min(light, smoothstep(0.0, 0.004 * t, gap))
+    if light == 0.0 {
+      break
+    }
+    t += min(0.8, 0.008 + 0.24 * t)
+  }
+  return light
+}
+
+fn camera() effects pure {
+  let p = clamp(Flight.home, 0, 26)
+  let key = Bodies.key[p]
+  let radius = max(1.0, Bodies.radius[p])
+  let nx = Flight.normal.x
+  let ny = Flight.normal.y
+  let nz = Flight.normal.z
+  let h = select(surface_height(p, nx, ny, nz), 0.0, p >= 24)
+  Flight.seabed = h
+
+  let can_dive = Bodies.ocean_flag[p] > 0.5 and Bodies.lava_flag[p] < 0.5
+  let wh = if Bodies.ocean_flag[p] > 0.5 {
+    wave_height(key, nx * radius, ny * radius, nz * radius, Flight.time)
+  } else {
+    -10.0
+  }
+  Flight.wave_h = wh
+
+  let giant = Bodies.climate[p] == 7
+  let min_floor = if p >= 24 {
+    0.06 * radius
+  } else if can_dive {
+    h + 0.006
+  } else if Bodies.lava_flag[p] > 0.5 {
+    max(h, 0.0) + 0.014
+  } else {
+    h + 0.01
+  }
+  if not giant {
+    Flight.height = max(Flight.height, min_floor)
+  }
+  Flight.altitude = Flight.height - h
+
+  let prev_sub = Flight.submerged
+  let depth = if can_dive {
+    max(0.0, wh - Flight.height)
+  } else {
+    0.0
+  }
+  Flight.water_depth = depth
+  Flight.submerged = if can_dive {
+    smoothstep(-0.002, 0.002, wh - Flight.height)
+  } else {
+    0.0
+  }
+  // Keep a fixed impact point in the planet frame. Spray inherits the
+  // ship's velocity only once and continues when the pilot turns away.
+  if (prev_sub == 0.0 and Flight.submerged > 0.0) or (prev_sub == 1.0 and Flight.submerged < 1.0) {
+    Flight.impact.x = nx * (radius + wh)
+    Flight.impact.y = ny * (radius + wh)
+    Flight.impact.z = nz * (radius + wh)
+    let scale = min(1.0, 0.075 * unit_length(Flight.velocity.x, Flight.velocity.y, Flight.velocity.z))
+    Flight.wake.x = Flight.velocity.x * scale
+    Flight.wake.y = Flight.velocity.y * scale
+    Flight.wake.z = Flight.velocity.z * scale
+    Flight.impact_time = Flight.time
+  }
+  let crossed = abs(Flight.submerged - prev_sub)
+  Flight.splash = min(1.0, max(Flight.splash * exp(-max(0.001, Flight.dt) * 2.6), crossed * 3.5))
+
+  if Flight.free_cam == 0 {
+    let tx = Flight.tangent.x
+    let ty = Flight.tangent.y
+    let tz = Flight.tangent.z
+    let rx = ty * nz - tz * ny
+    let ry = tz * nx - tx * nz
+    let rz = tx * ny - ty * nx
+    let cp = cos(Flight.pitch)
+    let sp = sin(Flight.pitch)
+    let cr = cos(Flight.roll)
+    let sr = sin(Flight.roll)
+    let ux = nx * cp - tx * sp
+    let uy = ny * cp - ty * sp
+    let uz = nz * cp - tz * sp
+    Flight.forward.x = tx * cp + nx * sp
+    Flight.forward.y = ty * cp + ny * sp
+    Flight.forward.z = tz * cp + nz * sp
+    Flight.right.x = rx * cr + ux * sr
+    Flight.right.y = ry * cr + uy * sr
+    Flight.right.z = rz * cr + uz * sr
+    Flight.up.x = ux * cr - rx * sr
+    Flight.up.y = uy * cr - ry * sr
+    Flight.up.z = uz * cr - rz * sr
+  } else {
+    // Sync tangent & HUD roll angle cleanly from live 3D basis
+    let fx = Flight.forward.x
+    let fy = Flight.forward.y
+    let fz = Flight.forward.z
+    let dot_fn = clamp(fx * nx + fy * ny + fz * nz, -1.0, 1.0)
+    let horiz = sqrt(max(0.0, 1.0 - dot_fn * dot_fn))
+    Flight.pitch = atan2(dot_fn, horiz)
+    if horiz > 0.01 {
+      let tx = fx - nx * dot_fn
+      let ty = fy - ny * dot_fn
+      let tz = fz - nz * dot_fn
+      let inv_t = unit_length(tx, ty, tz)
+      Flight.tangent.x = tx * inv_t
+      Flight.tangent.y = ty * inv_t
+      Flight.tangent.z = tz * inv_t
+    } else {
+      let du = Flight.up.x * nx + Flight.up.y * ny + Flight.up.z * nz
+      let tx = Flight.up.x - nx * du
+      let ty = Flight.up.y - ny * du
+      let tz = Flight.up.z - nz * du
+      let inv_t = unit_length(tx, ty, tz)
+      Flight.tangent.x = tx * inv_t
+      Flight.tangent.y = ty * inv_t
+      Flight.tangent.z = tz * inv_t
+    }
+    let side = nx * Flight.right.x + ny * Flight.right.y + nz * Flight.right.z
+    let top = nx * Flight.up.x + ny * Flight.up.y + nz * Flight.up.z
+    Flight.roll = if Flight.height >= 28.0 {
+      0.0
+    } else {
+      atan2(side, top) * smoothstep(28.0, 4.0, max(0.0, Flight.height))
+    }
+  }
+
+  let r = radius + Flight.height
+  let world_x = Bodies.pos[p].x + nx * r
+  let world_y = Bodies.pos[p].y + ny * r
+  let world_z = Bodies.pos[p].z + nz * r
+  let inv = unit_length(-world_x, -world_y, -world_z)
+  Flight.sun.x = -world_x * inv
+  Flight.sun.y = -world_y * inv
+  Flight.sun.z = -world_z * inv
+
+  let s2x = System.sun2_pos.x - world_x
+  let s2y = System.sun2_pos.y - world_y
+  let s2z = System.sun2_pos.z - world_z
+  let inv2 = unit_length(s2x, s2y, s2z)
+  Flight.sun2.x = s2x * inv2
+  Flight.sun2.y = s2y * inv2
+  Flight.sun2.z = s2z * inv2
+
+  Flight.sun_visible = clear_sky(p, 24, Flight.sun.x, Flight.sun.y, Flight.sun.z, 1.0 / inv)
+  Flight.companion_visible = if System.star_count == 2 {
+    clear_sky(p, 25, Flight.sun2.x, Flight.sun2.y, Flight.sun2.z, 1.0 / inv2)
+  } else {
+    0.0
+  }
+
+  Flight.orbit_lod = if p >= 24 {
+    1.0
+  } else {
+    smoothstep(2.6, 4.3, Flight.height / radius)
+  }
+  // Fit the full ring at the giant's parking orbit. Measure from the
+  // same centre on either side of a handoff to a moon, then return to
+  // the normal lens as the moon fills the frame.
+  let mut lens = 1.54
+  let parent = p & 7
+  if p < 24 and Bodies.climate[parent] == 7 {
+    let dx = Bodies.pos[p].x - Bodies.pos[parent].x + nx * r
+    let dy = Bodies.pos[p].y - Bodies.pos[parent].y + ny * r
+    let dz = Bodies.pos[p].z - Bodies.pos[parent].z + nz * r
+    let above = sqrt(dx * dx + dy * dy + dz * dz) / Bodies.radius[parent] - 1.0
+    let d = 4.72 / Bodies.outer[parent]
+    let fit = 0.93 * sqrt(d * d - 1.0)
+    let weight = smoothstep(1.36, 3.72, above) * (1.0 - smoothstep(4.72, 6.0, above))
+    lens = mix(lens, min(lens, fit), weight * select(Flight.orbit_lod, 1.0, giant))
+  }
+  if p >= 24 {
+    // Slightly tighten the lens deep inside a star's corona so the
+    // photosphere looms huge across the viewport instead of shrinking away.
+    let cls = select(System.spectral, System.spectral2, p == 25)
+    let close = 1.0 - smoothstep(1.06, 1.55, r / radius)
+    lens = mix(lens, 2.15, close * select(1.0, 0.0, cls == 9))
+  }
+  // Converge to one field of view before changing floating origin.
+  // A second, shorter lens pull peaks exactly at the fold.
+  let wide = max(Flight.warp, 0.72 * Flight.supercruise)
+  Flight.focal = mix(lens - Flight.submerged * 0.51, 1.18, wide) - 0.061 * Flight.supercruise - 0.139 * Flight.fold
+}
+
+fn ground_ahead(p: i32, ahead: f32) -> f32 {
+  return ground_along(p, ahead, Flight.tangent.x, Flight.tangent.y, Flight.tangent.z)
+}
+
+fn ground_along(p: i32, ahead: f32, tx: f32, ty: f32, tz: f32) -> f32 {
+  let idx = clamp(p, 0, 26)
+  let h = terrain_along(idx, ahead, tx, ty, tz)
+  return select(h, max(h, 0.0), Bodies.lava_flag[idx] > 0.5)
+}
+
+fn terrain_along(p: i32, ahead: f32, tx: f32, ty: f32, tz: f32) -> f32 {
+  let c = cos(ahead)
+  let s = sin(ahead)
+  let nx = Flight.normal.x * c + tx * s
+  let ny = Flight.normal.y * c + ty * s
+  let nz = Flight.normal.z * c + tz * s
+  return surface_height(p, nx, ny, nz)
+}
+
+// Change reference planet OR moon while preserving exact camera attitude.
+fn relocate(p: i32, x: f32, y: f32, z: f32) effects pure {
+  let idx = clamp(p, 0, 26)
+  let inv = unit_length(x, y, z)
+  let nx = x * inv
+  let ny = y * inv
+  let nz = z * inv
+  if Flight.free_cam == 0 {
+    let fx = Flight.forward.x
+    let fy = Flight.forward.y
+    let fz = Flight.forward.z
+    let vertical = clamp(nx * fx + ny * fy + nz * fz, -1.0, 1.0)
+    let horiz = sqrt(max(0.0, 1.0 - vertical * vertical))
+    Flight.pitch = atan2(vertical, horiz)
+    if horiz > 0.001 {
+      orient(nx, ny, nz, fx - nx * vertical, fy - ny * vertical, fz - nz * vertical)
+    } else {
+      orient(nx, ny, nz, -vertical * Flight.up.x, -vertical * Flight.up.y, -vertical * Flight.up.z)
+    }
+    Flight.roll = 0.0
+  } else {
+    Flight.normal.x = nx
+    Flight.normal.y = ny
+    Flight.normal.z = nz
+    Flight.remainder.x = 0.0
+    Flight.remainder.y = 0.0
+    Flight.remainder.z = 0.0
+  }
+  Flight.home = idx
+  Flight.height = 1.0 / inv - max(1.0, Bodies.radius[idx])
+}

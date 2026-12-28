@@ -37,6 +37,15 @@ jobs:
           bun run build
           bun run smoke
 
+      - name: Verify Wayfarer build & smoke
+        working-directory: wayfarer
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile
+          bun run test
+          bun run build
+          bun run smoke
+
       - name: Verify Helm & Hull checks, tests, build & smoke
         working-directory: helm-and-hull
         run: |

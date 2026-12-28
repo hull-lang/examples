@@ -7,7 +7,7 @@
     <title>Hull Examples — Live WebGPU + Wasm Showcases</title>
     <meta
       name="description"
-      content="Live WebGPU + Wasm 2.0/SIMD128 showcases built with Hull and @hull-lang/engine: Helm & Hull (3D stormy naval combat + Wasm SIMD micro-NN) and Cosmos (37-order-of-magnitude zoom, 131,072 GPU particles)."
+      content="Three WebGPU and Wasm SIMD128 showcases built with Hull: 3D naval combat in Helm &amp; Hull, 37 orders of magnitude in Cosmos, and seamless flight across 2⁹⁶ star systems in Wayfarer."
     />
     <link rel="canonical" href="https://hull-lang.github.io/examples/" />
     <meta property="og:type" content="website" />
@@ -16,19 +16,21 @@
     <meta property="og:title" content="Hull Examples — Live WebGPU + Wasm Showcases" />
     <meta
       property="og:description"
-      content="Play Helm & Hull (3D stormy naval combat + Wasm SIMD128 micro-NN) and Cosmos (37 orders of magnitude, 131,072 GPU particles) live in WebGPU."
+      content="Command a fleet in Helm &amp; Hull, zoom 37 orders of magnitude in Cosmos, and fly from underwater reefs to 2⁹⁶ star systems in Wayfarer. All three run live in WebGPU and Wasm."
     />
     <meta property="og:image" content="https://hull-lang.github.io/examples/assets/og-examples.jpg" />
     <meta property="og:image:type" content="image/jpeg" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Helm and Hull naval combat, Cosmos Saturn rings, and Wayfarer volcanic caldera rendered in WebGPU" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="Hull Examples — Live WebGPU + Wasm Showcases" />
     <meta
       name="twitter:description"
-      content="Play Helm & Hull (3D stormy naval combat + Wasm SIMD128 micro-NN) and Cosmos (37 orders of magnitude, 131,072 GPU particles) live in WebGPU."
+      content="Command a fleet in Helm &amp; Hull, zoom 37 orders of magnitude in Cosmos, and fly from underwater reefs to 2⁹⁶ star systems in Wayfarer. All three run live in WebGPU and Wasm."
     />
     <meta name="twitter:image" content="https://hull-lang.github.io/examples/assets/og-examples.jpg" />
+    <meta name="twitter:image:alt" content="Helm and Hull naval combat, Cosmos Saturn rings, and Wayfarer volcanic caldera rendered in WebGPU" />
     <style>
       :root {
         color-scheme: dark;
@@ -95,7 +97,7 @@
       }
       .grid {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
         gap: 24px;
       }
       .card {
@@ -238,7 +240,7 @@
           <h1>Hull Examples</h1>
           <p class="sub">
             Live WebGPU + Wasm 2.0/SIMD128 showcases compiled from deterministic Struct-of-Arrays
-            <code>.hull</code> kernels. Hover a card for motion; click to launch in your browser.
+            <code>.hull</code> kernels. Hover for a preview or click to launch in your browser.
           </p>
         </div>
         <nav class="nav">
@@ -324,11 +326,46 @@
             </div>
           </div>
         </article>
+
+        <article class="card">
+          <a class="media" href="./wayfarer/">
+            <img src="./assets/wayfarer-hero.jpg" alt="Wayfarer low orbit over snow-capped fjords, turquoise seas, and sweeping planetary rings" />
+            <img
+              class="gif"
+              src="./assets/wayfarer-demo.gif"
+              alt="Wayfarer flight from a fjord and volcanic peaks to planetary rings and warp"
+              loading="lazy"
+            />
+            <span class="badge">WebGPU · First-person flight</span>
+          </a>
+          <div class="body">
+            <div class="title-row">
+              <h2>Wayfarer</h2>
+              <span class="stack">Hull + @hull-lang/sdk</span>
+            </div>
+            <p class="desc">
+              Fly seamlessly from FFT-ocean fjords and volcanic calderas through Hillaire volumetric
+              cloud decks to planetary rings, O-class stars, pulsars, and 2⁹⁶ deterministic star
+              systems. Zero external assets at runtime.
+            </p>
+            <div class="stats">
+              <span class="stat">2⁹⁶ star systems</span>
+              <span class="stat">~220 KB gzip</span>
+              <span class="stat">3 Hull micro-NNs</span>
+              <span class="stat">WASD · Shift · C Scan · M Map</span>
+            </div>
+            <div class="actions">
+              <a class="btn btn-primary" href="./wayfarer/">Fly Live</a>
+              <a class="btn btn-ghost" href="https://github.com/hull-lang/examples/tree/main/wayfarer"
+                >Source</a
+              >
+            </div>
+          </div>
+        </article>
       </section>
 
       <p class="note">
-        Requires a WebGPU-enabled browser (Chrome, Edge, Safari 18+, or Firefox Nightly). Read how
-        both apps were built in the
+        Requires a WebGPU-enabled browser. Read how the three apps were built in the
         <a href="https://github.com/hull-lang/examples#readme">examples README</a>.
       </p>
     </main>

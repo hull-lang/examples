@@ -1,0 +1,96 @@
+use "./flight"
+
+// The view network is evaluated only when choosing an approach.
+// Its scratch and packed weights are authoritative for snapshot replay.
+hull Vista[1] {
+  weights: [240]f32
+  input: [12]f32
+  hidden: [16]f32
+  chosen: i32
+  best: f32
+  tested: i32
+  candidates: i32
+  sx: i32
+  sy: i32
+  sz: i32
+  request: i32
+  epoch: f32
+}
+
+fn clear_survey() effects pure {
+  Vista.best = -1.0
+  Vista.tested = 0
+  Vista.candidates = 0
+  Vista.sx = 0
+  Vista.sy = 0
+  Vista.sz = 0
+  Vista.request = 0
+  Vista.epoch = 0.0
+}
+
+fn reset_vista() effects pure {
+  if Vista.len == 0 {
+    load_vista()
+  }
+  for i in 0..12 {
+    Vista.input[i] = 0.0
+  }
+  for i in 0..16 {
+    Vista.hidden[i] = 0.0
+  }
+  Vista.chosen = -1
+  clear_survey()
+}
+
+pub fn vista_score() -> f32 effects pure {
+  for j in 0..16 {
+    let mut dot = Vista.weights[192 + j]
+    for i in 0..12 {
+      dot += Vista.input[i] * Vista.weights[12 * j + i]
+    }
+    Vista.hidden[j] = 2.0 * logistic(2.0 * dot) - 1.0
+  }
+  let mut score = Vista.weights[224]
+  for j in 0..16 {
+    score += Vista.hidden[j] * Vista.weights[208 + j]
+  }
+  return logistic(score)
+}
+
+fn vista_pair(offset: i32, word: u32) effects pure {
+  let i = clamp(offset, 0, 238)
+  Vista.weights[i] = f32(i32(word << 16) >> 16) * 0.00048828125
+  Vista.weights[i + 1] = f32(i32(word) >> 16) * 0.00048828125
+}
+
+fn vista_row(i: i32, a: u32, b: u32, c: u32, d: u32, e: u32, f: u32, g: u32, h: u32) effects pure {
+  vista_pair(i, a)
+  vista_pair(i + 2, b)
+  vista_pair(i + 4, c)
+  vista_pair(i + 6, d)
+  vista_pair(i + 8, e)
+  vista_pair(i + 10, f)
+  vista_pair(i + 12, g)
+  vista_pair(i + 14, h)
+}
+
+fn load_vista() effects pure {
+  Vista.len = 1
+  // BEGIN trained rows
+  vista_row(0, 0x0b5dfeaf, 0x009e110a, 0x0000025d, 0x007f004d, 0x0026fd83, 0x000bfdc4, 0x006020e8, 0x01d4ff5c)
+  vista_row(16, 0xffd8ff8e, 0xffb1001d, 0xff980048, 0x0852002c, 0x02f8ffcb, 0xfe16fa87, 0xf986ffe6, 0xff9ffb77)
+  vista_row(32, 0xff7cff66, 0xff62028e, 0xfd270002, 0x015dfffe, 0x01fced22, 0x0093f8c7, 0x004ffeff, 0xff9a0352)
+  vista_row(48, 0x03adfe94, 0x000df2e7, 0xfe570086, 0xff6afef5, 0xffd9fd68, 0x008b0013, 0xe511fe06, 0xf1ae0c3a)
+  vista_row(64, 0xffb0f8f8, 0xff90ff0e, 0xff7e0034, 0xfe5cfe9c, 0x02e1030a, 0x03e304c7, 0xfe940175, 0xffd30171)
+  vista_row(80, 0xf4e3ffaa, 0xfebafaf7, 0xfde7001a, 0xf9f2fde0, 0xf9a200f1, 0x021b0464, 0xfeb2fe36, 0xfd340293)
+  vista_row(96, 0x0f87fa37, 0x1960fe83, 0x010ffe93, 0x01410054, 0xfea6fea9, 0xfd59f91a, 0xf217fbf6, 0xfe89107d)
+  vista_row(112, 0xfe3ffcc8, 0xfebcff6a, 0x010e0114, 0xfe620776, 0x02e3fe25, 0xfe6a0968, 0xffddfee8, 0xfce5fe73)
+  vista_row(128, 0x0185ffff, 0x019f013d, 0x23b701f8, 0xffb80958, 0x00ecfef6, 0xfef40084, 0xff1c01bb, 0x002f0187)
+  vista_row(144, 0xfcbcfefc, 0xffb10433, 0x00c0026e, 0xf775003f, 0xff86fee4, 0xffb7ff82, 0x0055f77a, 0xfc87fe0a)
+  vista_row(160, 0xfed5fef1, 0xffc5ffb3, 0x0213005f, 0xf0da011e, 0xfbd6cd90, 0x00e4fd77, 0x00780121, 0x0044002e)
+  vista_row(176, 0x0038ffff, 0xfe68fbf6, 0xd6e7fed5, 0x02a9011d, 0xfff9ff3e, 0x00660094, 0x0007fe7f, 0x0065fcee)
+  vista_row(192, 0x00ecfb78, 0xf9be00e3, 0xfdda095d, 0xfc3ded80, 0x064efba1, 0xe7d2f187, 0x06aa047e, 0x0c710060)
+  vista_row(208, 0x0695f7e9, 0xfd31fb2e, 0xfd00093d, 0xfd4d06e9, 0x04d4fd65, 0x07d00606, 0x055afbc7, 0x0967045e)
+  vista_row(224, 0x0000f82a, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000)
+  // END trained rows
+}

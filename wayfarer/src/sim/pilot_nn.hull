@@ -1,0 +1,236 @@
+use "./arrival"
+
+// All recurrent state and live training data live beside the weights.
+// Lane order is yaw rate, pitch rate, signed bank and speed bias.
+hull Pilot[1] {
+  weights: [1152]f32
+  input: [16]f32
+  hidden: [32]f32
+  features: [16]f32
+  filtered: [16]f32
+  command: [4]f32
+  sample: [16]f32
+  target: [4]f32
+  recorded: i32
+  adapted: i32
+}
+
+fn pilot_clear() effects pure {
+  for i in 0..16 {
+    Pilot.filtered[i] = 0.0
+  }
+  for i in 0..4 {
+    Pilot.command[i] = 0.0
+  }
+}
+
+fn pilot_reset() effects pure {
+  if Pilot.len == 0 or Pilot.adapted == 1 {
+    load_pilot()
+  }
+  pilot_clear()
+  Pilot.recorded = 0
+  Pilot.adapted = 0
+  for i in 0..32 {
+    Pilot.hidden[i] = 0.0
+  }
+  for i in 0..16 {
+    Pilot.input[i] = 0.0
+    Pilot.features[i] = 0.0
+    Pilot.sample[i] = 0.0
+  }
+  for i in 0..4 {
+    Pilot.target[i] = 0.0
+  }
+}
+
+fn pilot_features() effects pure {
+  let p = clamp(Flight.home, 0, 23)
+  let sub = Flight.submerged
+  // The fan contracts around the reef. The centreline remains aligned
+  // with the true local tangent, even in a steep dive.
+  let near = mix(0.33, 0.045, sub)
+  let far = mix(1.38, 0.18, sub)
+  let bed = Flight.seabed
+  let inv = 1.0 / mix(0.46, 0.085, sub)
+  for k in 0..3 {
+    let side = f32(k - 1)
+    Pilot.input[k] = clamp((terrain_ray(p, near, side * near * 0.79) - bed) * inv, -2.0, 2.0)
+    Pilot.input[k + 3] = clamp((terrain_ray(p, far, side * far * 0.68) - bed) * inv, -2.0, 2.0)
+  }
+  let toe = near * 0.27
+  Pilot.input[6] = clamp((elevation_ahead(p, toe) - bed) / toe, -2.0, 2.0)
+  Pilot.input[7] = min(2.0, Flight.altitude * inv)
+  Pilot.input[8] = min(2.0, Flight.water_depth * 7.5)
+  Pilot.input[9] = sub
+  Pilot.input[10] = clamp(Flight.speed * mix(7.0, 80.0, sub), -2.0, 2.0)
+  Pilot.input[11] = Flight.pitch
+  Pilot.input[12] = Flight.roll
+  Pilot.input[13] = Flight.tangent.x * Flight.sun.x + Flight.tangent.y * Flight.sun.y + Flight.tangent.z * Flight.sun.z
+  Pilot.input[14] = Bodies.lava_flag[p]
+  Pilot.input[15] = select(0.0, 1.0, Bodies.climate[p] == 7)
+
+  // Contiguous row reductions compile to SIMD128 f32x4 dot products.
+  for j in 0..32 {
+    let row = 16 * j
+    let mut dot = Pilot.weights[512 + j]
+    for k in 0..16 {
+      dot += Pilot.weights[row + k] * Pilot.input[k]
+    }
+    Pilot.hidden[j] = 2.0 * logistic(2.0 * dot) - 1.0
+  }
+  for j in 0..16 {
+    let row = 544 + 32 * j
+    let mut dot = Pilot.weights[1056 + j]
+    for k in 0..32 {
+      dot += Pilot.weights[row + k] * Pilot.hidden[k]
+    }
+    Pilot.features[j] = 2.0 * logistic(2.0 * dot) - 1.0
+  }
+}
+
+pub fn pilot_tick(dt: f32) effects pure {
+  if Flight.home >= 24 {
+    pilot_clear()
+    return
+  }
+  pilot_features()
+  let response = 1.0 - exp(-dt * 4.2)
+  for i in 0..16 {
+    Pilot.filtered[i] += response * (Pilot.features[i] - Pilot.filtered[i])
+  }
+  // Accept the incoming tangent before banking away from it. The
+  // throttle and pitch servos settle over three half-second responses.
+  let authority = smoothstep(0.0, 1.5, Helm.elapsed)
+  for j in 0..4 {
+    let row = 1072 + 16 * j
+    let mut dot = Pilot.weights[1136 + j]
+    for i in 0..16 {
+      dot += Pilot.weights[row + i] * Pilot.filtered[i]
+    }
+    Pilot.command[j] = authority * (2.0 * logistic(2.0 * dot) - 1.0)
+  }
+  // Coordinate bank and yaw. At a fast surface skim the full network
+  // deflection can demand several g sideways. Allow 0.6 local g, with
+  // full steering authority retained underwater and on the gas deck.
+  let home = clamp(Flight.home, 0, 23)
+  if Helm.mode == Motion.Skim and Bodies.climate[home] != 7 {
+    let turn = min(1.0, 0.6 * Bodies.gravity[home] / max(0.01, 320.0 * Flight.speed))
+    Pilot.command[0] *= turn
+    Pilot.command[2] *= turn
+  }
+  // Rotate the course alone. travel() normalizes it after the move and
+  // preserves the sub-ulp chord carried between slow underwater ticks.
+  let yaw = dt * 0.32 * Pilot.command[0]
+  let a = Flight.tangent.x
+  let b = Flight.tangent.y
+  let c = Flight.tangent.z
+  let co = cos(yaw)
+  let si = sin(yaw)
+  Flight.tangent.x = a * co + (b * Flight.normal.z - c * Flight.normal.y) * si
+  Flight.tangent.y = b * co + (c * Flight.normal.x - a * Flight.normal.z) * si
+  Flight.tangent.z = c * co + (a * Flight.normal.y - b * Flight.normal.x) * si
+}
+
+fn pilot_attitude(dt: f32, pitch: f32, follow: f32) effects pure {
+  Flight.pitch += (pitch - Flight.pitch) * follow + 0.19 * dt * Pilot.command[1]
+  // A positive yaw dips the right wing in this basis. Damp independent
+  // trim to avoid a hard horizon reversal at a canyon bend.
+  let bank = 0.18 * Pilot.command[2] - 0.13 * Pilot.command[0]
+  Flight.roll += (bank - Flight.roll) * (1.0 - exp(-dt * 2.65))
+}
+
+fn pilot_pair(offset: i32, word: u32) effects pure {
+  let i = clamp(offset, 0, 1150)
+  Pilot.weights[i] = f32(i32(word << 16) >> 16) * 0.00048828125
+  Pilot.weights[i + 1] = f32(i32(word) >> 16) * 0.00048828125
+}
+
+fn pilot_row(i: i32, a: u32, b: u32, c: u32, d: u32, e: u32, f: u32, g: u32, h: u32) effects pure {
+  pilot_pair(i, a)
+  pilot_pair(i + 2, b)
+  pilot_pair(i + 4, c)
+  pilot_pair(i + 6, d)
+  pilot_pair(i + 8, e)
+  pilot_pair(i + 10, f)
+  pilot_pair(i + 12, g)
+  pilot_pair(i + 14, h)
+}
+
+fn load_pilot() effects pure {
+  Pilot.len = 1
+  // BEGIN trained rows
+  pilot_row(0, 0xfd13ff85, 0xff2f01ac, 0xff220296, 0xfdd3ff65, 0xff00fcff, 0x0045fcf0, 0xfd88037f, 0x04cffe30)
+  pilot_row(16, 0xfd1301ac, 0xff22ff85, 0xff2f0296, 0xfdd3ff65, 0xff00fcff, 0x0045fcf0, 0xfd88fc81, 0x04cffe30)
+  pilot_row(32, 0x0116022e, 0xff83fadb, 0xfbc000ff, 0xfee9fdeb, 0xfea10202, 0x00360131, 0x027e016a, 0x03660066)
+  pilot_row(48, 0x0116fadb, 0xfbc0022e, 0xff8300ff, 0xfee9fdeb, 0xfea10202, 0x00360131, 0x027efe96, 0x03660066)
+  pilot_row(64, 0xfee10012, 0xff190057, 0xffadfe8f, 0x0492fed2, 0xfe2ffa3c, 0xfe470082, 0xfeb5017c, 0x01b2fcfb)
+  pilot_row(80, 0xfee10057, 0xffad0012, 0xff19fe8f, 0x0492fed2, 0xfe2ffa3c, 0xfe470082, 0xfeb5fe84, 0x01b2fcfb)
+  pilot_row(96, 0xfde80281, 0xff38ffcb, 0xfcf3fd32, 0xfeabffc3, 0xffbcfa9b, 0xfc38ff34, 0x016dfe80, 0x03ecffd0)
+  pilot_row(112, 0xfde8ffcb, 0xfcf30281, 0xff38fd32, 0xfeabffc3, 0xffbcfa9b, 0xfc38ff34, 0x016d0180, 0x03ecffd0)
+  pilot_row(128, 0xfc9d008d, 0x00bdfb64, 0xfdbe003c, 0xffd30057, 0xff010012, 0x01df027f, 0xfffc005d, 0x02e10359)
+  pilot_row(144, 0xfc9dfb64, 0xfdbe008d, 0x00bd003c, 0xffd30057, 0xff010012, 0x01df027f, 0xfffcffa3, 0x02e10359)
+  pilot_row(160, 0xfeaf0176, 0x012b028a, 0x00aaff1c, 0x0123005b, 0xfdbb0028, 0x021700c5, 0x00dc01ca, 0xffc20051)
+  pilot_row(176, 0xfeaf028a, 0x00aa0176, 0x012bff1c, 0x0123005b, 0xfdbb0028, 0x021700c5, 0x00dcfe36, 0xffc20051)
+  pilot_row(192, 0xffcbfd8b, 0xff4f00f7, 0x01170184, 0x0120012c, 0xfe36fe64, 0x00960016, 0xfb09feae, 0xffd80233)
+  pilot_row(208, 0xffcb00f7, 0x0117fd8b, 0xff4f0184, 0x0120012c, 0xfe36fe64, 0x00960016, 0xfb090152, 0xffd80233)
+  pilot_row(224, 0x010dff89, 0xfbb0fe37, 0x01f2fc3c, 0xfe6e01f3, 0x000001d4, 0xff0affa7, 0x01b50138, 0x046affa6)
+  pilot_row(240, 0x010dfe37, 0x01f2ff89, 0xfbb0fc3c, 0xfe6e01f3, 0x000001d4, 0xff0affa7, 0x01b5fec8, 0x046affa6)
+  pilot_row(256, 0x00550314, 0xff8104e4, 0x0409fe2d, 0x019c0066, 0x02d00149, 0x006cfffc, 0x00daff87, 0xffe50361)
+  pilot_row(272, 0x005504e4, 0x04090314, 0xff81fe2d, 0x019c0066, 0x02d00149, 0x006cfffc, 0x00da0079, 0xffe50361)
+  pilot_row(288, 0x0083fffe, 0x0504ff39, 0xf98c0034, 0x02a30109, 0xfe5b028f, 0xfe8cfc31, 0xfcd1fef5, 0x0334fe24)
+  pilot_row(304, 0x0083ff39, 0xf98cfffe, 0x05040034, 0x02a30109, 0xfe5b028f, 0xfe8cfc31, 0xfcd1010b, 0x0334fe24)
+  pilot_row(320, 0xfef3fed8, 0xfd8e0077, 0xff750012, 0x00f1ff0c, 0x01530427, 0x046b04f8, 0x03df0086, 0x009cfc8d)
+  pilot_row(336, 0xfef30077, 0xff75fed8, 0xfd8e0012, 0x00f1ff0c, 0x01530427, 0x046b04f8, 0x03dfff7a, 0x009cfc8d)
+  pilot_row(352, 0xffa40224, 0x036efa3a, 0x028f037b, 0x00b6fc59, 0xfd4103a3, 0x01040172, 0x010403f4, 0xfcd0fcec)
+  pilot_row(368, 0xffa4fa3a, 0x028f0224, 0x036e037b, 0x00b6fc59, 0xfd4103a3, 0x01040172, 0x0104fc0c, 0xfcd0fcec)
+  pilot_row(384, 0x00030314, 0x02e6ffd2, 0xfdeafeda, 0x00f400c6, 0x0249016f, 0x01b7005d, 0xfd7e0032, 0xfc6affce)
+  pilot_row(400, 0x0003ffd2, 0xfdea0314, 0x02e6feda, 0x00f400c6, 0x0249016f, 0x01b7005d, 0xfd7effce, 0xfc6affce)
+  pilot_row(416, 0x0056ffda, 0x0333ff8e, 0x0155003c, 0xfdd5fdf9, 0xfd87004d, 0xfb2d0001, 0x018b00a4, 0xfd0afe6f)
+  pilot_row(432, 0x0056ff8e, 0x0155ffda, 0x0333003c, 0xfdd5fdf9, 0xfd87004d, 0xfb2d0001, 0x018bff5c, 0xfd0afe6f)
+  pilot_row(448, 0xfe97fdef, 0xff99fe0f, 0x01a4004c, 0x001bfcc2, 0x007afe83, 0x003601c7, 0xfeba0014, 0xfc0501ac)
+  pilot_row(464, 0xfe97fe0f, 0x01a4fdef, 0xff99004c, 0x001bfcc2, 0x007afe83, 0x003601c7, 0xfebaffec, 0xfc0501ac)
+  pilot_row(480, 0xffbcfce4, 0xfe60005b, 0x0310fe8d, 0x0087fdbe, 0x0160047a, 0xfe95023f, 0x013bff51, 0x006a02d5)
+  pilot_row(496, 0xffbc005b, 0x0310fce4, 0xfe60fe8d, 0x0087fdbe, 0x0160047a, 0xfe95023f, 0x013b00af, 0x006a02d5)
+  pilot_row(512, 0xffc0ffc0, 0x04090409, 0x060f060f, 0x04750475, 0x000e000e, 0x00990099, 0xfb60fb60, 0xffb5ffb5)
+  pilot_row(528, 0xfed5fed5, 0xffdeffde, 0x033b033b, 0x01020102, 0x02640264, 0xfcf9fcf9, 0x03090309, 0xfdccfdcc)
+  pilot_row(544, 0xffba026f, 0x0194008e, 0xfd4cfe5f, 0xff9bfd37, 0x00b5019a, 0xfff7ff07, 0xfc06019a, 0xfd3f0105)
+  pilot_row(560, 0xfe1b000c, 0x012001c1, 0xff28001b, 0x00dfff90, 0xfe5efe2d, 0x003efdd4, 0x03ebfef5, 0x012500a2)
+  pilot_row(576, 0x026fffba, 0x008e0194, 0xfe5ffd4c, 0xfd37ff9b, 0x019a00b5, 0xff07fff7, 0x019afc06, 0x0105fd3f)
+  pilot_row(592, 0x000cfe1b, 0x01c10120, 0x001bff28, 0xff9000df, 0xfe2dfe5e, 0xfdd4003e, 0xfef503eb, 0x00a20125)
+  pilot_row(608, 0x0082fd5a, 0xfdabff4b, 0x0177ff57, 0xff3bff66, 0x0119011e, 0xfef8fb31, 0x0199ff0a, 0x04ebfed1)
+  pilot_row(624, 0x013ffcae, 0x00440292, 0xfb04ff41, 0x003a0270, 0x0291020b, 0x014bfec4, 0x021eff4f, 0xff5dfef3)
+  pilot_row(640, 0xfd5a0082, 0xff4bfdab, 0xff570177, 0xff66ff3b, 0x011e0119, 0xfb31fef8, 0xff0a0199, 0xfed104eb)
+  pilot_row(656, 0xfcae013f, 0x02920044, 0xff41fb04, 0x0270003a, 0x020b0291, 0xfec4014b, 0xff4f021e, 0xfef3ff5d)
+  pilot_row(672, 0x02cafad8, 0xfed5ffbc, 0xff7afe98, 0x005400ae, 0xff53026a, 0x0001fe3d, 0x0299fd3f, 0x007b0374)
+  pilot_row(688, 0xfdd80147, 0x02790005, 0x00defe36, 0x01f50012, 0x0347fdae, 0x00ea0070, 0x0061fe3f, 0xffa3fcbe)
+  pilot_row(704, 0xfad802ca, 0xffbcfed5, 0xfe98ff7a, 0x00ae0054, 0x026aff53, 0xfe3d0001, 0xfd3f0299, 0x0374007b)
+  pilot_row(720, 0x0147fdd8, 0x00050279, 0xfe3600de, 0x001201f5, 0xfdae0347, 0x007000ea, 0xfe3f0061, 0xfcbeffa3)
+  pilot_row(736, 0xffac0047, 0xff9c012f, 0x021703fe, 0x0309030c, 0x02020069, 0x022cfefd, 0xfee1fd1c, 0xfeba02f0)
+  pilot_row(752, 0x001d01db, 0x01cf04a3, 0xff8a009d, 0xfe52008b, 0xfc5b01be, 0x0170fee9, 0xff9afd8d, 0x015fff4e)
+  pilot_row(768, 0x0047ffac, 0x012fff9c, 0x03fe0217, 0x030c0309, 0x00690202, 0xfefd022c, 0xfd1cfee1, 0x02f0feba)
+  pilot_row(784, 0x01db001d, 0x04a301cf, 0x009dff8a, 0x008bfe52, 0x01befc5b, 0xfee90170, 0xfd8dff9a, 0xff4e015f)
+  pilot_row(800, 0x014f0235, 0xfd6a029b, 0x0104ff65, 0x0015ffdf, 0xfe5c0124, 0xff2b03fc, 0x020afff9, 0xfe460123)
+  pilot_row(816, 0xfd61fed0, 0x034d0235, 0xfb33fd2b, 0xfe19fc9b, 0xfe69011e, 0xfc46027b, 0xfd42fb29, 0x03c4fe82)
+  pilot_row(832, 0x0235014f, 0x029bfd6a, 0xff650104, 0xffdf0015, 0x0124fe5c, 0x03fcff2b, 0xfff9020a, 0x0123fe46)
+  pilot_row(848, 0xfed0fd61, 0x0235034d, 0xfd2bfb33, 0xfc9bfe19, 0x011efe69, 0x027bfc46, 0xfb29fd42, 0xfe8203c4)
+  pilot_row(864, 0x0154ff16, 0x0046ffe4, 0xfee3ff87, 0x026902d1, 0x01d50122, 0x0129fffa, 0xfe1dfdc2, 0x002e0371)
+  pilot_row(880, 0xfeddffd0, 0x02600193, 0xfedd02c2, 0x071dfded, 0x011bff6e, 0x0014ff69, 0xfeab02fd, 0xff6a0018)
+  pilot_row(896, 0xff160154, 0xffe40046, 0xff87fee3, 0x02d10269, 0x012201d5, 0xfffa0129, 0xfdc2fe1d, 0x0371002e)
+  pilot_row(912, 0xffd0fedd, 0x01930260, 0x02c2fedd, 0xfded071d, 0xff6e011b, 0xff690014, 0x02fdfeab, 0x0018ff6a)
+  pilot_row(928, 0xffe1fee3, 0x01cc004a, 0xfd9cfc61, 0x01820123, 0xfe2ffe97, 0x010cfea0, 0xffcc0102, 0xfd66fd56)
+  pilot_row(944, 0x02c5002c, 0x008701ea, 0xfd7bfe04, 0xffca0054, 0x02dc003e, 0xff9c0045, 0x029b00ca, 0x03d700fe)
+  pilot_row(960, 0xfee3ffe1, 0x004a01cc, 0xfc61fd9c, 0x01230182, 0xfe97fe2f, 0xfea0010c, 0x0102ffcc, 0xfd56fd66)
+  pilot_row(976, 0x002c02c5, 0x01ea0087, 0xfe04fd7b, 0x0054ffca, 0x003e02dc, 0x0045ff9c, 0x00ca029b, 0x00fe03d7)
+  pilot_row(992, 0xfe90feba, 0x023bff69, 0x0096fe94, 0xffd6006a, 0xfdf800a3, 0x00a7018c, 0xfec9fe21, 0xfe0cff15)
+  pilot_row(1008, 0x001000cc, 0x02bd0025, 0xfd51ff94, 0x042bff56, 0xff4bffd4, 0xffa9022f, 0xfea30289, 0xfc77ff06)
+  pilot_row(1024, 0xfebafe90, 0xff69023b, 0xfe940096, 0x006affd6, 0x00a3fdf8, 0x018c00a7, 0xfe21fec9, 0xff15fe0c)
+  pilot_row(1040, 0x00cc0010, 0x002502bd, 0xff94fd51, 0xff56042b, 0xffd4ff4b, 0x022fffa9, 0x0289fea3, 0xff06fc77)
+  pilot_row(1056, 0xfc30fc30, 0x01240124, 0xff31ff31, 0xfd57fd57, 0xfe18fe18, 0xff6fff6f, 0x01d801d8, 0x01bc01bc)
+  pilot_row(1072, 0x03aefc52, 0xfc96036a, 0x015efea2, 0xfd1802e8, 0xfdc90237, 0x0352fcae, 0x0033ffcd, 0x0282fd7e)
+  pilot_row(1088, 0x004d004d, 0xff80ff80, 0xfe9dfe9d, 0xff57ff57, 0x00760076, 0xffb7ffb7, 0xff23ff23, 0x00ee00ee)
+  pilot_row(1104, 0xfe2301dd, 0xff990067, 0x01fafe06, 0x00d5ff2b, 0x00b2ff4e, 0xfd0302fd, 0xff92006e, 0xfd5602aa)
+  pilot_row(1120, 0xfddafdda, 0xfe4dfe4d, 0xfdacfdac, 0x01580158, 0xfb04fb04, 0x00730073, 0xfee7fee7, 0x01060106)
+  pilot_row(1136, 0xfece0000, 0x033a0000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000)
+  // END trained rows
+}

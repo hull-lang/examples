@@ -1,6 +1,6 @@
 # Hull Examples
 
-Live WebGPU + Wasm 2.0/SIMD128 showcases built on **[Hull](https://hull-lang.org)** and **`@hull-lang/engine`**.
+Live WebGPU + Wasm 2.0/SIMD128 showcases built with **[Hull](https://hull-lang.org)**, **`@hull-lang/sdk`** and **`@hull-lang/engine`**.
 
 - **Play Live (GitHub Pages):** **[hull-lang.github.io/examples](https://hull-lang.github.io/examples/)**
 - **Core Toolchain:** [`hull-lang/hull`](https://github.com/hull-lang/hull) · **Opt-in Game Engine:** [`hull-lang/hull-engine`](https://github.com/hull-lang/hull-engine)
@@ -9,6 +9,7 @@ Live WebGPU + Wasm 2.0/SIMD128 showcases built on **[Hull](https://hull-lang.org
 | :--- | :--- | :--- | :--- |
 | **[Helm & Hull](helm-and-hull/)** | Hull + `@hull-lang/engine` | 3D stormy-seas naval combat (`1v1` & `4v4`), 4-point wave buoyancy, GPU frustum culling, GPU compute VFX, Wasm SIMD128 micro-NN captain, **0 `.wgsl` files** | **[Play Live](https://hull-lang.github.io/examples/helm-and-hull/)** |
 | **[Cosmos](cosmos/)** | Hull + `@hull-lang/sdk` + Solid 2 | 37 orders of magnitude (`10⁻¹¹ m` to `93 Gly`), **131,072** interactive GPU particles, `@compute(64)`, 3-level HDR bloom, **~48 KB gzip** total | **[Launch Live](https://hull-lang.github.io/examples/cosmos/)** |
+| **[Wayfarer](wayfarer/)** | Hull 0.12.1 + `@hull-lang/sdk` + Solid 2 | Seamless first-person flight from underwater caustics and volcanic calderas to planetary rings, pulsars, and **2⁹⁶** physically grounded star systems, 3 Hull micro-NNs, **131,072** stateless GPU particles, **~220 KB gzip** | **[Fly Live](https://hull-lang.github.io/examples/wayfarer/)** |
 
 ---
 
@@ -88,6 +89,40 @@ cd cosmos
 bun install
 bun run dev        # Live WebGPU dev server
 bun run build      # hull-vite types + tsc --noEmit + minified production bundle
+```
+
+---
+
+## 3. Wayfarer (`wayfarer/`)
+
+> **Seamless real-time WebGPU flight from underwater fjords and volcanic calderas through volumetric cloud decks to planetary rings, O-class supergiants, pulsars, and 2⁹⁶ deterministic star systems — zero external assets at runtime.**
+
+<p align="center">
+  <a href="https://hull-lang.github.io/examples/wayfarer/">
+    <img src="assets/wayfarer-strip.jpg" alt="Wayfarer: O-class supergiant, underwater caustics, volcanic lava canyon, and ringed ocean globe" width="100%" />
+  </a>
+</p>
+
+<p align="center">
+  <img src="assets/wayfarer-demo.gif" alt="Wayfarer flight from a fjord and volcanic peaks to planetary rings and hyperdrive" width="78%" />
+</p>
+
+### How It Was Built
+
+1. **Physically grounded 2⁹⁶ universe.** Three signed 32-bit coordinates seed stars, binary companions, 3–6 planets, and moons using stellar insolation, Jeans atmospheric escape, Clausius–Clapeyron liquid windows, Roche/Hill rings, and Keplerian orbits. Share compact `?w=` links to revisit [Ice ridges](https://hull-lang.github.io/examples/wayfarer/?w=a5881Oo), [Lava fields](https://hull-lang.github.io/examples/wayfarer/?w=aJ881Mk), [Pulsar](https://hull-lang.github.io/examples/wayfarer/?w=co481MI), or [O-class photosphere](https://hull-lang.github.io/examples/wayfarer/?w=Mns-QhjMJCXMr8DfP6A).
+2. **One terrain, atmosphere & ocean core.** Wasm evaluates [`planet_height`](wayfarer/src/sim/terrain.hull) for collision and scenic arrivals; Hull emits the exact same `@shared` function into WGSL for Morton-sorted quadtree terrain and orbital continents. Water runs a 256-point radix-4 Stockham FFT driven by local gravity with underwater caustics and refraction; skies and clouds run Hillaire multi-scattering LUTs with quarter-res temporal clouds and AgX tone mapping.
+3. **Packed Hull micro-NNs & stateless GPU motion.** Three packed Hull MLPs drive continuous planet morphology/chemistry/audio ([`planet_nn.hull`](wayfarer/src/sim/planet_nn.hull)), canyon/reef autopilot ([`pilot_nn.hull`](wayfarer/src/sim/pilot_nn.hull)), and scenic arrival scoring ([`vista_nn.hull`](wayfarer/src/sim/vista_nn.hull)). Closed-form curl airflow and a tuned `gpu hull` kernel reconstruct **131,072** weather, spray, ring, and warp particles statelessly every frame.
+4. **One render graph & 360° galaxy map.** The browser and headless Dawn run the same [engine](wayfarer/src/engine.ts) across desktop (`~220 KB` gzip total) and mobile (`288 MiB` budget) tiers. Press **M** for the 360° true-color galaxy chart, click any star or planet to warp directly, and press **C** to scan local planets.
+
+Drag or click to steer 360°, **W A S D** to fly/strafe, **Shift** to boost across space, **Space** to brake, **Click / Tab** to lock a body, **C** to scan, **M** for the galaxy map, **H** for photo mode, and **R** to reset. [All controls and verification commands](wayfarer/).
+
+```sh
+cd wayfarer
+bun install --frozen-lockfile
+bun run dev
+bun run test       # Wasm flight, controls, astrophysics and replay
+bun run build      # Typecheck, Vite production build and bundle/shader checks
+bun run qa:pass    # Locked Dawn captures, 5 movies, shader parity and leak checks
 ```
 
 ---

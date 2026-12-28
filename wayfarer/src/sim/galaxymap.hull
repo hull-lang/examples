@@ -1,0 +1,400 @@
+use "./universe"
+
+// The local ellipsoid contains 3,121 real, visitable sector addresses.
+hull ChartNodes[3400] {
+  sx: [3400]i32
+  sy: [3400]i32
+  sz: [3400]i32
+  sub_x: [3400]f32
+  sub_y: [3400]f32
+  sub_z: [3400]f32
+  star: [3400]u32
+  planet_count: [3400]i32
+  flags: [3400]u32
+  alpha: [3400]f32
+}
+
+hull MapState[1] {
+  open: i32
+  lens: i32
+  cx: i32
+  cy: i32
+  cz: i32
+  yaw: f32
+  pitch: f32
+  zoom: f32
+  hover_idx: i32
+  selected_idx: i32
+  current_idx: i32
+  offset: Vec3
+  pan: Vec3
+  velocity: Vec3
+}
+
+fn push_chart_node(dx: i32, dy: i32, dz: i32) effects pure {
+  let n = ChartNodes.len
+  if n >= ChartNodes.cap {
+    return
+  }
+  let sx = wrapping_add(MapState.cx, dx)
+  let sy = wrapping_add(MapState.cy, dy)
+  let sz = wrapping_add(MapState.cz, dz)
+  let star = star_seed(sx, sy, sz)
+  let chart = sector_key(sz, wrapping_add(sx, 5403048), sy, 9643)
+  let origin = sx == 0 and sy == 0 and sz == 0
+  // Byte 2 is reserved for the scout and invalidated by every rebuild.
+  let mut flags = select(u32(0), u32(1), galactic_field(sx, sy, sz) >= 0.72)
+  if sx == System.sx and sy == System.sy and sz == System.sz {
+    flags = flags | 8
+    MapState.current_idx = n
+  }
+  if binary_system(star, origin) {
+    flags = flags | 16
+  }
+  if cosmos_star_weight(sx, sy, sz, star) > 0.0 or (flags & 8) != 0 {
+    flags = flags | 32
+  }
+  ChartNodes.sx[n] = sx
+  ChartNodes.sy[n] = sy
+  ChartNodes.sz[n] = sz
+  ChartNodes.sub_x[n] = star_offset(star, 0)
+  ChartNodes.sub_y[n] = star_offset(star, 1)
+  ChartNodes.sub_z[n] = star_offset(star, 2)
+  ChartNodes.star[n] = star
+  ChartNodes.planet_count[n] = 3 + i32(chart & 3)
+  ChartNodes.flags[n] = flags
+  ChartNodes.len = n + 1
+}
+
+// Survey an orbit without touching the flight slab or invoking the
+// neural decoders. The scout uses the same flux and chemistry as entry.
+pub fn chart_dna(row: i32, slot: u32) -> u32 {
+  let i = clamp(row, 0, ChartNodes.cap - 1)
+  let east = wrapping_add(ChartNodes.sx[i], 5403048)
+  let y = ChartNodes.sy[i]
+  let z = ChartNodes.sz[i]
+  let origin = east == 5403048 and y == 0 and z == 0
+  let chart = sector_key(z, east, y, 9643)
+  let lum = system_light(ChartNodes.star[i], origin)
+  let raw = raw_planet(east, y, z, slot)
+  let au = orbit_au(chart, lum, raw, slot, origin)
+  let flux = insolation(lum, au)
+  let key = world_key(raw, slot, flux, lum, origin)
+  let kind = biome(key)
+  let kelvin = equilibrium(flux, bond_albedo(raw), 0.0)
+  let km = radius_km(key) * select(20.0, 64.0, kind == 7)
+  let kg = body_mass(km, key, kelvin < 190.0)
+  let hill = hill_km(kg, system_mass(ChartNodes.star[i], origin), au, orbit_eccentricity(key, origin))
+  let ring = select(u32(0), u32(64), ring_source(key, kelvin, km, hill, roche_km(key, kg), origin))
+  let temp = u32(kelvin + 0.5)
+  return kind | (liquid_kind(key) << 3) | ring | (temp << 8)
+}
+
+pub fn chart_orbit_au(row: i32, slot: u32) -> f32 {
+  let i = clamp(row, 0, ChartNodes.cap - 1)
+  let east = wrapping_add(ChartNodes.sx[i], 5403048)
+  let y = ChartNodes.sy[i]
+  let z = ChartNodes.sz[i]
+  let origin = east == 5403048 and y == 0 and z == 0
+  let chart = sector_key(z, east, y, 9643)
+  let lum = system_light(ChartNodes.star[i], origin)
+  let raw = raw_planet(east, y, z, slot)
+  return orbit_au(chart, lum, raw, slot, origin)
+}
+
+fn rebuild_chart(cx: i32, cy: i32, cz: i32) effects pure {
+  MapState.len = 1
+  MapState.cx = cx
+  MapState.cy = cy
+  MapState.cz = cz
+  MapState.current_idx = -1
+  ChartNodes.len = 0
+  // Row zero is always the exact address entered into the search field.
+  push_chart_node(0, 0, 0)
+  for dz in -10..11 {
+    for dy in -6..7 {
+      for dx in -10..11 {
+        let d = 5 * (dx * dx + dz * dz) + 12 * dy * dy
+        if d > 0 and d <= 550 {
+          push_chart_node(dx, dy, dz)
+        }
+      }
+    }
+  }
+  // Clear the tail for byte-identical resets.
+  for i in ChartNodes.len..ChartNodes.cap {
+    ChartNodes.sx[i] = 0
+    ChartNodes.sy[i] = 0
+    ChartNodes.sz[i] = 0
+    ChartNodes.sub_x[i] = 0.0
+    ChartNodes.sub_y[i] = 0.0
+    ChartNodes.sub_z[i] = 0.0
+    ChartNodes.star[i] = 0
+    ChartNodes.planet_count[i] = 0
+    ChartNodes.flags[i] = 0
+    ChartNodes.alpha[i] = 0.0
+  }
+}
+
+fn chart_visibility() effects pure {
+  for i in 0..ChartNodes.len {
+    let x = f32(wrapping_sub(ChartNodes.sx[i], MapState.cx)) - MapState.offset.x
+    let y = f32(wrapping_sub(ChartNodes.sy[i], MapState.cy)) - MapState.offset.y
+    let z = f32(wrapping_sub(ChartNodes.sz[i], MapState.cz)) - MapState.offset.z
+    let d2 = x * x + y * y * 2.4 + z * z
+    // At a diagonal rebase the offset has length at most sqrt(1.1).
+    // Leave at least that much padding between visibility and membership.
+    ChartNodes.alpha[i] = 1.0 - smoothstep(21.0, 86.49, d2)
+  }
+  if ChartNodes.alpha[clamp(MapState.selected_idx, 0, ChartNodes.cap - 1)] < 0.03 {
+    MapState.selected_idx = 0
+  }
+}
+
+pub action populate_chart(cx: i32, cy: i32, cz: i32) effects pure {
+  rebuild_chart(cx, cy, cz)
+  MapState.offset.x = ChartNodes.sub_x[0]
+  MapState.offset.y = ChartNodes.sub_y[0]
+  MapState.offset.z = ChartNodes.sub_z[0]
+  MapState.pan.x = 0.0
+  MapState.pan.y = 0.0
+  MapState.pan.z = 0.0
+  MapState.velocity.x = 0.0
+  MapState.velocity.y = 0.0
+  MapState.velocity.z = 0.0
+  MapState.selected_idx = 0
+  MapState.hover_idx = -1
+  chart_visibility()
+}
+
+pub action set_map_open(open: i32) effects pure {
+  MapState.len = 1
+  MapState.open = if open != 0 {
+    1
+  } else {
+    0
+  }
+  if MapState.open == 1 {
+    populate_chart(System.sx, System.sy, System.sz)
+  }
+}
+
+// Integrate only sub-sector offsets in float. Carry whole sectors with
+// wrapping integer arithmetic, even across all three signed boundaries.
+pub action move_chart(x: f32, y: f32, z: f32) effects pure {
+  let ox = MapState.offset.x + x
+  let oy = MapState.offset.y + y
+  let oz = MapState.offset.z + z
+  let dx = i32(floor(ox + 0.5))
+  let dy = i32(floor(oy + 0.5))
+  let dz = i32(floor(oz + 0.5))
+  MapState.offset.x = ox - f32(dx)
+  MapState.offset.y = oy - f32(dy)
+  MapState.offset.z = oz - f32(dz)
+  MapState.hover_idx = -1
+  if dx != 0 or dy != 0 or dz != 0 {
+    let row = clamp(MapState.selected_idx, 0, ChartNodes.cap - 1)
+    let sx = ChartNodes.sx[row]
+    let sy = ChartNodes.sy[row]
+    let sz = ChartNodes.sz[row]
+    rebuild_chart(wrapping_add(MapState.cx, dx), wrapping_add(MapState.cy, dy), wrapping_add(MapState.cz, dz))
+    MapState.selected_idx = 0
+    for i in 0..ChartNodes.len {
+      if ChartNodes.sx[i] == sx and ChartNodes.sy[i] == sy and ChartNodes.sz[i] == sz {
+        MapState.selected_idx = i
+      }
+    }
+  }
+  chart_visibility()
+}
+
+fn chart_step(dt: f32) effects pure {
+  let v = 3.4 / max(0.18, MapState.zoom)
+  let ease = 1.0 - exp(-dt * 13.0)
+  MapState.velocity.x = mix(MapState.velocity.x, MapState.pan.x * v, ease)
+  MapState.velocity.y = mix(MapState.velocity.y, MapState.pan.y * v, ease)
+  MapState.velocity.z = mix(MapState.velocity.z, MapState.pan.z * v, ease)
+  let vx = MapState.velocity.x
+  let vy = MapState.velocity.y
+  let vz = MapState.velocity.z
+  if abs(vx) + abs(vy) + abs(vz) > 0.0001 {
+    move_chart(vx * dt, vy * dt, vz * dt)
+  }
+}
+
+// Drag deltas are fractions of the viewport height. Unrestricted angular
+// coordinates keep the inverse projection valid through either pole.
+pub action drag_chart(dx: f32, dy: f32, pan: i32) effects pure {
+  MapState.hover_idx = -1
+  let yaw = MapState.yaw
+  let pitch = MapState.pitch
+  if pan == 0 {
+    let turn = 6.2831853
+    MapState.yaw = turn * fract(yaw / turn + dx + 0.5) - 3.14159265
+    MapState.pitch = turn * fract(pitch / turn + dy + 0.5) - 3.14159265
+    return
+  }
+  // Inverse of map_project at the focus plane, in sector units.
+  let scale = 22.4 / (1.65 * max(0.18, MapState.zoom))
+  let x = -dx * scale
+  let z = -dy * scale * sin(pitch)
+  move_chart((x * cos(yaw) + z * sin(yaw)) / 1.18, dy * scale * cos(pitch) / 0.76, (z * cos(yaw) - x * sin(yaw)) / 1.18)
+}
+
+pub action pan_chart(dx: i32, dy: i32, dz: i32) effects pure {
+  populate_chart(wrapping_add(MapState.cx, dx), wrapping_add(MapState.cy, dy), wrapping_add(MapState.cz, dz))
+}
+
+// Fast Wasm outer-shell star picker replacing the 65k-sector JS loop.
+// Rejects 99.5%+ of sectors via cheap projected bounding test before hashing.
+pub action pick_outer_star(ndc_x: f32, ndc_y: f32, aspect: f32, tol_x: f32, tol_y: f32) -> i32 effects pure {
+  let zoom = max(0.18, MapState.zoom)
+  let yaw = MapState.yaw
+  let pitch = MapState.pitch
+  let cy = cos(yaw)
+  let sy = sin(yaw)
+  let cp = cos(pitch)
+  let sp = sin(pitch)
+  let cam_z = 11.2 / zoom
+  let cx0 = MapState.cx
+  let cy0 = MapState.cy
+  let cz0 = MapState.cz
+  let ox = MapState.offset.x
+  let oy = MapState.offset.y
+  let oz = MapState.offset.z
+  let inv_tx = 1.0 / max(0.0001, tol_x)
+  let inv_ty = 1.0 / max(0.0001, tol_y)
+  let mut best = 1.0
+  let mut found = 0
+  let mut hit_x = 0
+  let mut hit_y = 0
+  let mut hit_z = 0
+
+  for dz in -24..25 {
+    let rdz = f32(dz) - oz
+    let wz0 = rdz * 1.18
+    for dy in -19..20 {
+      let rdy = f32(dy) - oy
+      let y2 = rdy * rdy * 1.58 + rdz * rdz
+      if y2 >= 576.0 {
+        continue
+      }
+      let y2_in = rdy * rdy * 2.4 + rdz * rdz
+      let wy0 = rdy * 0.76
+      for dx in -24..25 {
+        let rdx = f32(dx) - ox
+        if rdx * rdx + y2_in <= 21.0 or rdx * rdx + y2 >= 576.0 {
+          continue
+        }
+        let wx0 = rdx * 1.18
+        let rx0 = wx0 * cy - wz0 * sy
+        let rz0 = wx0 * sy + wz0 * cy
+        let ry0 = wy0 * cp - rz0 * sp
+        let fz0 = wy0 * sp + rz0 * cp + cam_z
+        if fz0 < 0.25 {
+          continue
+        }
+        let pad = 1.5 / fz0
+        if abs((rx0 * 1.65) / (aspect * fz0) - ndc_x) > tol_x + pad or abs((ry0 * 1.65) / fz0 - ndc_y) > tol_y + pad {
+          continue
+        }
+        let sx = wrapping_add(cx0, dx)
+        let sy2 = wrapping_add(cy0, dy)
+        let sz = wrapping_add(cz0, dz)
+        let seed = star_seed(sx, sy2, sz)
+        if cosmos_star_weight(sx, sy2, sz, seed) <= 0.0 {
+          continue
+        }
+        let wx = (rdx + star_offset(seed, 0)) * 1.18
+        let wy = (rdy + star_offset(seed, 1)) * 0.76
+        let wz = (rdz + star_offset(seed, 2)) * 1.18
+        let rx = wx * cy - wz * sy
+        let rz = wx * sy + wz * cy
+        let ry = wy * cp - rz * sp
+        let fz = wy * sp + rz * cp + cam_z
+        if fz < 0.25 {
+          continue
+        }
+        let ex = ((rx * 1.65) / (aspect * fz) - ndc_x) * inv_tx
+        let ey = ((ry * 1.65) / fz - ndc_y) * inv_ty
+        let d2 = ex * ex + ey * ey
+        if d2 < best {
+          best = d2
+          found = 1
+          hit_x = sx
+          hit_y = sy2
+          hit_z = sz
+        }
+      }
+    }
+  }
+
+  let bx0 = cx0 - (cx0 & 1)
+  let by0 = cy0 - (cy0 & 1)
+  let bz0 = cz0 - (cz0 & 1)
+  for iz in -20..21 {
+    let sz = wrapping_add(bz0, iz * 2)
+    let rdz = f32(wrapping_sub(sz, cz0)) - oz
+    let wz0 = rdz * 1.18
+    for iy in -15..16 {
+      let sy2 = wrapping_add(by0, iy * 2)
+      let rdy = f32(wrapping_sub(sy2, cy0)) - oy
+      let y2 = rdy * rdy * 1.58 + rdz * rdz
+      if y2 >= 1444.0 {
+        continue
+      }
+      let wy0 = rdy * 0.76
+      for ix in -20..21 {
+        let sx = wrapping_add(bx0, ix * 2)
+        let rdx = f32(wrapping_sub(sx, cx0)) - ox
+        let d2_s = rdx * rdx + y2
+        if d2_s <= 360.0 or d2_s >= 1444.0 {
+          continue
+        }
+        let wx0 = rdx * 1.18
+        let rx0 = wx0 * cy - wz0 * sy
+        let rz0 = wx0 * sy + wz0 * cy
+        let ry0 = wy0 * cp - rz0 * sp
+        let fz0 = wy0 * sp + rz0 * cp + cam_z
+        if fz0 < 0.25 {
+          continue
+        }
+        let pad = 1.5 / fz0
+        if abs((rx0 * 1.65) / (aspect * fz0) - ndc_x) > tol_x + pad or abs((ry0 * 1.65) / fz0 - ndc_y) > tol_y + pad {
+          continue
+        }
+        let seed = star_seed(sx, sy2, sz)
+        if cosmos_star_weight(sx, sy2, sz, seed) <= 0.0 {
+          continue
+        }
+        let wx = (rdx + star_offset(seed, 0)) * 1.18
+        let wy = (rdy + star_offset(seed, 1)) * 0.76
+        let wz = (rdz + star_offset(seed, 2)) * 1.18
+        let rx = wx * cy - wz * sy
+        let rz = wx * sy + wz * cy
+        let ry = wy * cp - rz * sp
+        let fz = wy * sp + rz * cp + cam_z
+        if fz < 0.25 {
+          continue
+        }
+        let ex = ((rx * 1.65) / (aspect * fz) - ndc_x) * inv_tx
+        let ey = ((ry * 1.65) / fz - ndc_y) * inv_ty
+        let d2 = ex * ex + ey * ey
+        if d2 < best {
+          best = d2
+          found = 1
+          hit_x = sx
+          hit_y = sy2
+          hit_z = sz
+        }
+      }
+    }
+  }
+
+  if found != 0 {
+    populate_chart(hit_x, hit_y, hit_z)
+    MapState.selected_idx = 0
+    return 1
+  }
+  return 0
+}

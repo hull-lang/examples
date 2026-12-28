@@ -1,0 +1,197 @@
+use "./math"
+
+// Stellar spectral classification, blackbody colors, and deterministic hashing.
+// spectral: 0=M Red Dwarf, 1=K Amber, 2=G Gold, 3=F Ivory, 4=A White, 5=B Azure,
+//           6=O Blue Supergiant, 7=Red Giant, 8=White Dwarf, 9=Neutron/Pulsar
+
+pub @shared fn sector_key(x: i32, y: i32, z: i32, salt: u32) -> u32 {
+  let a = hash_u32(u32(x) ^ salt)
+  let b = hash_u32(u32(y) ^ a)
+  return hash_u32(u32(z) ^ b)
+}
+
+// One address and sub-sector position for navigation, map and sky.
+// Only signed deltas of nearby addresses ever enter floating point.
+pub @shared fn star_seed(sx: i32, sy: i32, sz: i32) -> u32 {
+  return sector_key(sy, sz, wrapping_add(sx, 5403048), 1271)
+}
+
+pub @shared fn star_offset(star: u32, axis: u32) -> f32 {
+  if star == star_seed(0, 0, 0) {
+    return 0.0
+  }
+  let width = if axis == 1 {
+    0.72
+  } else {
+    0.86
+  }
+  return (rand_key(star, axis + 3) - 0.5) * width
+}
+
+// Dimensions of one sector in kilometres. The disc is thinner on Y.
+pub @shared fn sector_span(axis: u32) -> f32 {
+  return 9460730000000.0 * (if axis == 1 {
+      0.76
+  } else {
+      1.18
+  })
+}
+
+// The same eye coordinate drives cruise, sight acquisition and sky parallax.
+// Keep the integral address outside the floating-point calculation.
+pub @shared fn sector_eye(star: u32, axis: u32, local_km: f32) -> f32 {
+  return star_offset(star, axis) + local_km / sector_span(axis)
+}
+
+fn hsv_r(h: f32, s: f32, v: f32) -> f32 {
+  let k = fract(h + 1.0) * 6.0
+  let c = clamp(abs(k - 3.0) - 1.0, 0.0, 1.0)
+  return v * mix(1.0, c, s)
+}
+
+fn hsv_g(h: f32, s: f32, v: f32) -> f32 {
+  let k = fract(h + 0.6666667) * 6.0
+  let c = clamp(abs(k - 3.0) - 1.0, 0.0, 1.0)
+  return v * mix(1.0, c, s)
+}
+
+fn hsv_b(h: f32, s: f32, v: f32) -> f32 {
+  let k = fract(h + 0.3333333) * 6.0
+  let c = clamp(abs(k - 3.0) - 1.0, 0.0, 1.0)
+  return v * mix(1.0, c, s)
+}
+
+pub @shared fn star_class(star: u32) -> u32 {
+  let u = rand_key(star, 77)
+  if u < 0.24 {
+    return 0
+  }
+  if u < 0.42 {
+    return 1
+  }
+  if u < 0.58 {
+    return 2
+  }
+  if u < 0.70 {
+    return 3
+  }
+  if u < 0.79 {
+    return 4
+  }
+  if u < 0.86 {
+    return 5
+  }
+  if u < 0.91 {
+    return 6
+  }
+  if u < 0.95 {
+    return 7
+  }
+  if u < 0.985 {
+    return 8
+  }
+  return 9
+}
+
+pub @shared fn streamer_radius(cls: u32) -> f32 {
+  return select(1.3, 1.67, cls == 5 or cls == 6)
+}
+
+pub @shared fn star_radius_km(spectral: u32) -> f32 {
+  if spectral == 9 {
+    return 420.0
+  }
+  if spectral == 8 {
+    return 960.0
+  }
+  if spectral == 7 {
+    return 24000.0
+  }
+  if spectral == 5 {
+    return 14000.0
+  }
+  if spectral == 6 {
+    return 36000.0
+  }
+  if spectral == 0 {
+    return 2600.0
+  }
+  return 4800.0 + 1400.0 * f32(spectral - 1)
+}
+
+pub @shared fn star_r(cls: u32) -> f32 {
+  if cls <= 2 or cls == 7 {
+    return 1.0
+  }
+  if cls == 3 {
+    return 0.98
+  }
+  if cls == 4 or cls == 8 {
+    return 0.9
+  }
+  if cls == 5 {
+    return 0.56
+  }
+  if cls == 6 {
+    return 0.44
+  }
+  return 0.44
+}
+
+pub @shared fn star_g(cls: u32) -> f32 {
+  if cls == 0 {
+    return 0.28
+  }
+  if cls == 7 {
+    return 0.34
+  }
+  if cls == 1 {
+    return 0.58
+  }
+  if cls == 2 {
+    return 0.84
+  }
+  if cls == 3 {
+    return 0.93
+  }
+  if cls == 4 or cls == 8 {
+    return 0.95
+  }
+  if cls == 5 {
+    return 0.78
+  }
+  if cls == 6 {
+    return 0.72
+  }
+  return 0.92
+}
+
+pub @shared fn star_b(cls: u32) -> f32 {
+  if cls == 0 or cls == 7 {
+    return 0.14
+  }
+  if cls == 1 {
+    return 0.26
+  }
+  if cls == 2 {
+    return 0.52
+  }
+  if cls == 3 {
+    return 0.78
+  }
+  if cls == 4 or cls == 8 {
+    return 1.0
+  }
+  if cls == 5 {
+    return 1.24
+  }
+  if cls == 6 {
+    return 1.42
+  }
+  return 1.38
+}
+
+// Retain half the candidate pairs on an independent formation stream.
+fn binary_system(star: u32, origin: bool) -> bool {
+  return origin or (rand_key(star, 88) > 0.6 and rand_key(star, 95) > 0.5)
+}

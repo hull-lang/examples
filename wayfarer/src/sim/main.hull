@@ -1,0 +1,249 @@
+@budget(hull_kb: 512, tables: 14)
+
+use "./guidance"
+use "./quadtree"
+use "./particles"
+
+pub action visit(x: i32, y: i32, z: i32, slot: i32) effects pure {
+  seed_system(x, y, z)
+  pilot_reset()
+  Stars.len = Stars.cap
+  Flight.len = 1
+  Flight.home = destination(slot)
+  Flight.target_id = Flight.home
+  release_sight()
+  Flight.free_cam = 0
+  Flight.time = 0.0
+  Flight.clock_error = 0.0
+  Flight.dt = 0.0
+  Flight.warp = 0.0
+  Flight.supercruise = 0.0
+  Flight.cruise_pulse = 0.0
+  Flight.warp_phase = 0
+  Flight.passage = 0.0
+  Flight.fold = 0.0
+  Flight.heat = 0.0
+  Flight.scan_pulse = 0.0
+  Flight.scanned_star = 0
+  Flight.submerged = 0.0
+  Flight.water_depth = 0.0
+  Flight.splash = 0.0
+  Flight.impact.x = 0.0
+  Flight.impact.y = 0.0
+  Flight.impact.z = 0.0
+  Flight.wake.x = 0.0
+  Flight.wake.y = 0.0
+  Flight.wake.z = 0.0
+  Flight.impact_time = -1.0
+  Helm.len = 1
+  Helm.mode = Motion.Skim
+  Helm.tour = 0
+  Helm.elapsed = 0.0
+  Helm.drive = 0.0
+  Helm.drive_s = 0.0
+  Helm.dx = 0
+  Helm.dy = 0
+  Helm.dz = 0
+  Helm.dest_exact = 0
+  Helm.dest_sx = 0
+  Helm.dest_sy = 0
+  Helm.dest_sz = 0
+  Helm.dest_slot = 0
+  Helm.throttle = 0.42
+  Helm.thrust = 0.0
+  Helm.strafe = 0.0
+  Helm.boost = 0.0
+  Helm.brake = 0.0
+  Helm.pan = 0.0
+  Helm.tilt = 0.0
+  Helm.ground_h = 0.0
+  Helm.start_h = 0.0
+  Helm.start_pitch = 0.0
+  Helm.origin.x = 0.0
+  Helm.origin.y = 0.0
+  Helm.origin.z = 0.0
+  Helm.departure = 0
+  Helm.transfer_s = 0.0
+  Flight.roll = 0.0
+  Flight.pitch = skim_pitch(Flight.home)
+  Flight.speed = skim_speed(Flight.home)
+  Flight.side_speed = 0.0
+  Flight.velocity.x = 0.0
+  Flight.velocity.y = 0.0
+  Flight.velocity.z = 0.0
+  approach(Flight.home)
+  Flight.shadow_anchor.x = Flight.normal.x
+  Flight.shadow_anchor.y = Flight.normal.y
+  Flight.shadow_anchor.z = Flight.normal.z
+  let h = if Flight.home >= 24 {
+    0.0
+  } else {
+    surface_height(Flight.home, Flight.normal.x, Flight.normal.y, Flight.normal.z)
+  }
+  Flight.height = skim_height(Flight.home) + max(0.0, h)
+  camera()
+  MapState.open = 0
+  MapState.lens = 0
+  MapState.yaw = 0.55
+  MapState.pitch = 0.34
+  MapState.zoom = 1.0
+  MapState.hover_idx = -1
+  MapState.selected_idx = 0
+  populate_chart(x, y, z)
+  reset_patch_cache()
+  if MapState.open == 0 {
+    update_patches()
+  }
+  for i in Patches.len..Patches.cap {
+    Patches.face[i] = 0
+    Patches.morton[i] = 0
+    Patches.u0[i] = 0.0
+    Patches.v0[i] = 0.0
+    Patches.size[i] = 0.0
+    Patches.span[i] = 0.0
+    Patches.lod[i] = 0
+    Patches.slot[i] = 0
+    Patches.front[i] = 0
+  }
+}
+
+pub action reset() effects pure {
+  Flight.aspect = 1.7777778
+  Flight.view_h = 900.0
+  Flight.photo = 0
+  Flight.shadow_size = 2048.0
+  visit(0, 0, 0, 0)
+}
+
+pub action scan_system() effects pure {
+  if MapState.open == 1 or Helm.drive > 0.0 {
+    return
+  }
+  Flight.scan_pulse = 1.0
+  Flight.scanned_star = System.star
+}
+
+// The manual controls are eased at 16/s. Capture the pending rates
+// before step() consumes the input, in the same units as the pilot.
+pub action record_pilot_sample() effects pure {
+  if Flight.home >= 24 {
+    Pilot.recorded = 0
+    return
+  }
+  pilot_features()
+  for i in 0..16 {
+    Pilot.sample[i] = Pilot.features[i]
+  }
+  let yaw = clamp(Helm.pan * 50.0, -1.0, 1.0)
+  Pilot.target[0] = yaw
+  Pilot.target[1] = clamp(Helm.tilt * (16.0 / 0.19), -1.0, 1.0)
+  Pilot.target[2] = clamp((Flight.roll + yaw * 0.13) / 0.18, -1.0, 1.0)
+  Pilot.target[3] = clamp((Helm.throttle - 0.42) / 0.42, -1.0, 1.0)
+  Pilot.recorded = 1
+}
+
+// A normalized gradient step on the output head. The sensor and feature
+// extractor stay intact. One recorded example funds exactly one update.
+pub action clone_pilot_step() effects pure {
+  if Pilot.recorded == 0 {
+    return
+  }
+  let mut norm = 1.0
+  for i in 0..16 {
+    norm += Pilot.sample[i] * Pilot.sample[i]
+  }
+  for j in 0..4 {
+    let row = 1072 + 16 * j
+    let mut dot = Pilot.weights[1136 + j]
+    for i in 0..16 {
+      dot += Pilot.weights[row + i] * Pilot.sample[i]
+    }
+    let error = Pilot.target[j] - (2.0 * logistic(2.0 * dot) - 1.0)
+    let step = 0.36 * error / norm
+    Pilot.weights[1136 + j] += step
+    for i in 0..16 {
+      Pilot.weights[row + i] += step * Pilot.sample[i]
+    }
+  }
+  Pilot.recorded = 0
+  Pilot.adapted = 1
+}
+
+pub action step(dt: f32) effects pure {
+  Flight.dt = dt
+  // Compensate the 120 Hz clock so absolute-time orbits also agree
+  // after a long replay with many small steps.
+  let interval = dt - Flight.clock_error
+  let clock = Flight.time + interval
+  Flight.clock_error = (clock - Flight.time) - interval
+  Flight.time = clock
+  if MapState.open == 1 {
+    chart_step(dt)
+  }
+  ephemeris(Flight.time)
+  let sx = System.sx
+  let sy = System.sy
+  let sz = System.sz
+  let home = Flight.home
+  let nx = Flight.normal.x
+  let ny = Flight.normal.y
+  let nz = Flight.normal.z
+  let ex = Flight.remainder.x
+  let ey = Flight.remainder.y
+  let ez = Flight.remainder.z
+  let previous = Flight.height
+  let previous_speed = abs(Flight.speed)
+  guide(dt)
+  cruise_effects(dt, previous_speed)
+  camera()
+  if Helm.mode != Motion.Manual or Helm.drive > 0.0 {
+    release_sight()
+  }
+  // Anchor the shadow grid near the landing site while the shadows are
+  // fully faded. A moving sun then rotates it around the terrain beneath
+  // us instead of sweeping it around the centre of a 750 km planet.
+  if home != Flight.home or Flight.height >= 12.0 {
+    Flight.shadow_anchor.x = Flight.normal.x
+    Flight.shadow_anchor.y = Flight.normal.y
+    Flight.shadow_anchor.z = Flight.normal.z
+  }
+  // Velocity relative to this body's rotating frame, in km/s. Use the
+  // small direction delta to avoid subtracting two system-scale positions.
+  let r = Bodies.radius[clamp(Flight.home, 0, 26)] + Flight.height
+  let dh = Flight.height - previous
+  let rate = if home == Flight.home and dt > 0.0 {
+    1.0 / dt
+  } else {
+    0.0
+  }
+  // cruise_step supplies the inertial velocity on floating-origin changes.
+  if sx == System.sx and sy == System.sy and sz == System.sz {
+    Flight.velocity.x = ((Flight.normal.x - nx + Flight.remainder.x - ex) * r + (nx + ex) * dh) * rate
+    Flight.velocity.y = ((Flight.normal.y - ny + Flight.remainder.y - ey) * r + (ny + ey) * dh) * rate
+    Flight.velocity.z = ((Flight.normal.z - nz + Flight.remainder.z - ez) * r + (nz + ez) * dh) * rate
+  }
+  if MapState.open == 0 {
+    update_patches()
+  }
+  let speed = max(0.0, (previous - Flight.height) / max(0.0001, dt))
+  let air = (1.0 - smoothstep(16.0, 45.0, max(0.0, Flight.height))) * (1.0 - Flight.submerged)
+  let body = clamp(Flight.home, 0, 26)
+  let mut hot = if body >= 24 or Bodies.climate[body] == 5 or home != Flight.home {
+    0.0
+  } else {
+    smoothstep(1.1, 5.8, speed) * air
+  }
+  // During a guided flyby the reference body may still be the departure
+  // planet. Heating depends on the real distance to every active star.
+  for i in 24..27 {
+    if Bodies.radius[i] > 0.0 {
+      let x = Bodies.pos[body].x - Bodies.pos[i].x + Flight.normal.x * r
+      let y = Bodies.pos[body].y - Bodies.pos[i].y + Flight.normal.y * r
+      let z = Bodies.pos[body].z - Bodies.pos[i].z + Flight.normal.z * r
+      let distance = sqrt(x * x + y * y + z * z) / Bodies.radius[i]
+      hot = max(hot, 1.0 - smoothstep(1.06, 1.55, distance))
+    }
+  }
+  Flight.heat += (hot - Flight.heat) * (1.0 - exp(-dt * 4.0))
+  Flight.scan_pulse = max(0.0, Flight.scan_pulse - dt * 0.72)
+}
